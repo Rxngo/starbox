@@ -21,6 +21,8 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
     let app_menu = SubmenuBuilder::new(app, "StarYard")
         .item(&PredefinedMenuItem::about(app, Some("About StarYard"), None)?)
         .separator()
+        .item(&PredefinedMenuItem::services(app, None)?)
+        .separator()
         .item(&PredefinedMenuItem::hide(app, None)?)
         .item(&PredefinedMenuItem::hide_others(app, None)?)
         .item(&PredefinedMenuItem::show_all(app, None)?)
@@ -55,6 +57,8 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
         .item(&item(app, "list", "List", Some("CmdOrCtrl+2"))?)
         .separator()
         .item(&item(app, "triage", "Triage", Some("CmdOrCtrl+T"))?)
+        .separator()
+        .item(&PredefinedMenuItem::fullscreen(app, None)?)
         .item(&item(app, "select", "Select Projects", Some("CmdOrCtrl+Shift+S"))?)
         .build()?;
 
@@ -68,14 +72,45 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
         .build()
 }
 
+fn wait_for_server() {
+    // Poll /api/health until our server answers (or ~5s pass) instead of a
+    // blind sleep; also verifies whatever holds the port is really StarYard.
+    use std::io::{Read, Write};
+    for _ in 0..50 {
+        if let Ok(mut stream) =
+            std::net::TcpStream::connect(("127.0.0.1", PORT))
+        {
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+            let _ = stream.write_all(
+                b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            );
+            let mut buf = String::new();
+            if stream.read_to_string(&mut buf).is_ok() && buf.contains("\"staryard\"") {
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    eprintln!("StarYard: server did not answer on 127.0.0.1:{PORT} — is another app using the port?");
+}
+
+fn open_external(url: &str) {
+    // WKWebView drops target=_blank; hand external links to the OS browser.
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn();
+}
+
 fn main() {
     // Serve the catalog on loopback in the background. If another StarYard
     // (CLI or desktop) already holds the port, reuse it.
     std::thread::spawn(|| {
         let _ = staryard::serve(PORT);
     });
-    // Give the listener a moment to bind before the webview asks for it.
-    std::thread::sleep(Duration::from_millis(350));
+    wait_for_server();
 
     tauri::Builder::default()
         .setup(|app| {
@@ -94,9 +129,32 @@ fn main() {
                 .title("StarYard")
                 .inner_size(1280.0, 860.0)
                 .min_inner_size(720.0, 520.0)
+                .on_new_window(|url, _features| {
+                    open_external(url.as_str());
+                    tauri::webview::NewWindowResponse::Deny
+                })
                 .build()?;
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running StarYard");
+        .build(tauri::generate_context!())
+        .expect("error while building StarYard")
+        .run(|app, event| {
+            // macOS: clicking the Dock icon with no windows recreates one.
+            if let tauri::RunEvent::Reopen { has_visible_windows, .. } = event {
+                if !has_visible_windows {
+                    if let Ok(url) = format!("http://127.0.0.1:{PORT}/").parse() {
+                        let _ = WebviewWindowBuilder::new(
+                            app, "main", WebviewUrl::External(url))
+                            .title("StarYard")
+                            .inner_size(1280.0, 860.0)
+                            .min_inner_size(720.0, 520.0)
+                            .on_new_window(|url, _features| {
+                                open_external(url.as_str());
+                                tauri::webview::NewWindowResponse::Deny
+                            })
+                            .build();
+                    }
+                }
+            }
+        });
 }

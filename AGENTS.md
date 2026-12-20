@@ -19,7 +19,8 @@ before building anything, and don't install toolchains without their OK.
 
 ```
 src/main.rs            backend: GitHub fetch/enrich, categorization (RULES),
-                       state persistence, OAuth device flow, HTTP server
+                       state persistence, OAuth device flow, HTTP server,
+                       CLI + MCP stdio server, unstar/Lists write-back
 src/lib.rs             exposes serve(port) for the desktop shell
                        (includes main.rs verbatim — keep doc comments `//`, not `//!`)
 static/index.html.tmpl the entire UI (HTML/CSS/vanilla JS), embedded via include_str!
@@ -74,8 +75,8 @@ overlay and select mode if touched.
 
 ## Roadmap (not yet built)
 
-Release feed/change inbox, GraphQL batch enrich, GitHub Lists write-back,
-release binaries via GitHub Actions.
+Release binaries via GitHub Actions. Shipped: release
+feed/change inbox, GraphQL batch enrich, GitHub Lists write-back, MCP/CLI.
 
 ## Workflow
 

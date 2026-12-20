@@ -110,12 +110,31 @@ fn write_state(body: &str) -> Result<Value, (u16, String)> {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     }
-    // Keep the previous good copy, write to a per-process tmp, fsync, rename.
-    let _ = std::fs::copy(state_path(), dir.join("state.json.bak"));
+    // Keep the previous good copy (only if it still parses — never overwrite
+    // the last good backup with a corrupt file), 0600 like the original.
+    if let Ok(prev) = std::fs::read_to_string(state_path()) {
+        if serde_json::from_str::<Value>(&prev).is_ok() {
+            let bak = dir.join("state.json.bak");
+            if std::fs::write(&bak, &prev).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&bak, std::fs::Permissions::from_mode(0o600));
+                }
+            }
+        }
+    }
     let tmp = dir.join(format!("state.json.tmp-{}", std::process::id()));
     {
         use std::io::Write;
-        let mut f = std::fs::File::create(&tmp)
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)
             .map_err(|e| (500, format!("Could not write state: {e}")))?;
         f.write_all(parsed.to_string().as_bytes())
             .map_err(|e| (500, format!("Could not write state: {e}")))?;
@@ -128,6 +147,8 @@ fn write_state(body: &str) -> Result<Value, (u16, String)> {
     }
     std::fs::rename(&tmp, state_path())
         .map_err(|e| (500, format!("Could not save state: {e}")))?;
+    #[cfg(unix)]
+    if let Ok(d) = std::fs::File::open(&dir) { let _ = d.sync_all(); }
     Ok(json!({"ok": true, "path": state_path().display().to_string()}))
 }
 
@@ -166,7 +187,7 @@ fn oauth_start() -> Result<Value, (u16, String)> {
     let client_id = oauth_client_id().ok_or((501,
         "OAuth is not configured. Register a free OAuth app at github.com/settings/developers (enable Device flow), then restart StarYard with STARYARD_GITHUB_CLIENT_ID=<your client id>.".to_string()))?;
     let data = github_post_form("https://github.com/login/device/code",
-        &[("client_id", &client_id), ("scope", "read:user")])?;
+        &[("client_id", &client_id), ("scope", "user")])?;
     if let Some(err) = data.get("error").and_then(|v| v.as_str()) {
         return Err((502, format!("GitHub OAuth error: {err}. Check the client id and that Device flow is enabled on the app.")));
     }
@@ -269,8 +290,12 @@ pub fn serve(port: u16) -> std::io::Result<()> {
         }
         let cache = Arc::clone(&cache);
         std::thread::spawn(move || {
+            struct Slot;
+            impl Drop for Slot {
+                fn drop(&mut self) { ACTIVE_HANDLERS.fetch_sub(1, Ordering::SeqCst); }
+            }
+            let _slot = Slot; // released even if handle() panics
             handle(request, cache);
-            ACTIVE_HANDLERS.fetch_sub(1, Ordering::SeqCst);
         });
     }
     #[allow(unreachable_code)]
@@ -316,11 +341,16 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
         );
         return;
     }
+    // Write endpoints never inherit the env token: a local process that can
+    // reach this port must not gain star-write power it doesn't hold.
+    let is_write = matches!(path.as_str(), "/api/unstar" | "/api/lists-sync");
     let token = header_value(&req, "x-github-token")
         .filter(|t| !t.trim().is_empty())
-        .or_else(|| std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.trim().is_empty()))
+        .or_else(|| if is_write { None } else {
+            std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.trim().is_empty())
+        })
         .map(|t| t.trim().to_string())
-        .filter(|t| t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+        .filter(|t| t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')));
 
     let result: Result<Response<std::io::Cursor<Vec<u8>>>, (u16, String)> = match (req.method(), path.as_str()) {
         (Method::Get, "/") | (Method::Get, "/index.html") | (Method::Head, "/") => Ok(html_response(INDEX_HTML)),
@@ -462,7 +492,7 @@ fn etag_cache() -> &'static Mutex<HashMap<String, EtagEntry>> {
                         map.insert(k, EtagEntry {
                             etag: etag.to_string(), body: body.clone(),
                             // Loaded entries revalidate on first use.
-                            at: Instant::now() - CACHE_TTL,
+                            at: Instant::now().checked_sub(CACHE_TTL).unwrap_or_else(Instant::now),
                         });
                     }
                 }
@@ -480,7 +510,7 @@ fn etag_key(url: &str, token: Option<&str>) -> String {
 }
 fn save_etag_cache() {
     static LAST: OnceLock<Mutex<Instant>> = OnceLock::new();
-    let last = LAST.get_or_init(|| Mutex::new(Instant::now() - Duration::from_secs(60)));
+    let last = LAST.get_or_init(|| Mutex::new(Instant::now().checked_sub(Duration::from_secs(60)).unwrap_or_else(Instant::now)));
     if let Ok(mut t) = last.lock() {
         if t.elapsed() < Duration::from_secs(5) { return; }
         *t = Instant::now();
@@ -896,6 +926,11 @@ fn graphql(token: &str, query: &str, variables: Value) -> Result<Value, String> 
     if code != 200 {
         return Err(format!("GitHub API error {code}."));
     }
+    // Partial data + errors is normal GraphQL (one renamed repo in a batch):
+    // return the data and let callers handle missing aliases per-item.
+    if let Some(data) = body.get("data").filter(|d| !d.is_null()) {
+        return Ok(data.clone());
+    }
     if let Some(errors) = body.get("errors").and_then(|e| e.as_array()) {
         if !errors.is_empty() {
             let msg = errors[0].get("message").and_then(|m| m.as_str())
@@ -903,7 +938,7 @@ fn graphql(token: &str, query: &str, variables: Value) -> Result<Value, String> 
             return Err(msg.to_string());
         }
     }
-    Ok(body.get("data").cloned().unwrap_or(json!({})))
+    Ok(json!({}))
 }
 
 /// POST /api/unstar {"repos": ["owner/repo", ...]} — needs a token with
@@ -913,9 +948,11 @@ fn unstar(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
         "Unstarring needs a GitHub token with star-write access (classic PAT with `user` scope, or Connect GitHub).".to_string()))?;
     let parsed: Value = serde_json::from_str(body)
         .map_err(|_| (400, "Send JSON like {\"repos\": [\"owner/repo\"]}".to_string()))?;
-    let names: Vec<String> = parsed.get("repos").and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str().and_then(parse_repo_ref)).take(200).collect())
+    let all_names: Vec<String> = parsed.get("repos").and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str().and_then(parse_repo_ref)).collect())
         .unwrap_or_default();
+    let truncated = all_names.len().saturating_sub(200);
+    let names: Vec<String> = all_names.into_iter().take(200).collect();
     if names.is_empty() {
         return Err((400, "No valid repos given.".into()));
     }
@@ -946,7 +983,7 @@ fn unstar(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
             match r { Ok(()) => done += 1, Err(e) => errors.push(e) }
         }
     }
-    Ok(json!({"unstarred": done, "errors": errors}))
+    Ok(json!({"unstarred": done, "errors": errors, "truncated": truncated}))
 }
 
 /// POST /api/lists-sync {"items": [{"repo": "owner/repo", "category": "AI & ML"}]}
@@ -994,7 +1031,7 @@ fn lists_sync(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
     for cat in &cats {
         if list_ids.contains_key(&cat.to_lowercase()) { continue; }
         let data = graphql(token,
-            "mutation($name: String!) { createUserList(input: {name: $name, description: \"Organized by StarYard\", isPrivate: false}) { list { id } } }",
+            "mutation($name: String!) { createUserList(input: {name: $name, description: \"Organized by StarYard\", isPrivate: true}) { list { id } } }",
             json!({"name": cat})).map_err(|e| (502, format!("Creating list {cat}: {e}")))?;
         let id = data.pointer("/createUserList/list/id").and_then(|v| v.as_str())
             .ok_or((502, format!("Creating list {cat}: no id returned")))?;
@@ -1194,8 +1231,8 @@ fn parse_repo_ref(input: &str) -> Option<String> {
         && owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     let valid_repo = !repo.is_empty()
         && repo.len() <= 100
-        && !repo.starts_with('.')
-        && repo.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        && repo.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && repo != "." && repo != "..";
     if valid_owner && valid_repo {
         Some(format!("{owner}/{repo}"))
     } else {
@@ -1284,7 +1321,13 @@ const RULES: &[(&str, &[&str])] = &[
         "run llms", "ocr", "image generation", "voice cloning", "transcription",
         "openai", "chatgpt", "claude", "huggingface", "speech-to-text",
         "text-to-image", "multimodal", "gguf", "llama", "semantic-search", "copilot",
-        "large language model", "large language models",
+        "large language model", "large language models", "mcp", "model-context-protocol",
+        "agentic", "multi-agent", "coding-agent", "ai-coding", "code-assistant",
+        "anthropic", "llmops", "evals", "prompt-engineering", "reranking",
+        "guardrails", "text-generation", "text-to-video", "tts", "stt",
+        "voice-assistant", "computer-use", "browser-agent", "function-calling",
+        "tool-calling", "quantization", "ggml", "onnx", "mlx", "lora", "dataset",
+        "ai-gateway", "claude-code", "codex", "vector-search",
     ]),
     ("Security", &[
         "security", "pentest", "penetration testing", "vulnerability", "exploit",
@@ -1293,7 +1336,8 @@ const RULES: &[(&str, &[&str])] = &[
         "reverse engineering", "fuzzing", "authentication", "2fa", "totp",
         "privacy", "ad-block", "adblock", "ad-blocking", "tracker blocking",
         "oauth", "sso", "crypto", "cryptography", "secrets", "dns", "wireguard",
-        "authenticator",
+        "authenticator", "ad-blocker", "identity", "iam", "siem",
+        "vulnerability-scanner", "secrets-management", "end-to-end-encryption", "e2ee",
     ]),
     ("Games", &[
         "game", "games", "gaming", "gamedev", "game-engine", "game engine",
@@ -1308,13 +1352,16 @@ const RULES: &[(&str, &[&str])] = &[
         "reader", "wallpaper", "icon", "font", "screenshot", "recording",
         "downloader", "youtube", "jellyfin", "plex", "audiobook", "music-player",
         "video-player", "transcoding", "pdf", "photo-management", "image",
+        "media-player", "music-server", "movies", "tv-shows", "manga", "comics",
+        "image-processing", "svg", "diagram", "ebook-reader",
     ]),
     ("Data & Databases", &[
         "database", "sql", "postgres", "postgresql", "sqlite", "mysql", "redis",
         "mongodb", "vector database", "vector-db", "analytics", "etl",
         "spreadsheet", "dataframe", "search engine", "elasticsearch", "key-value",
         "orm", "kafka", "data-pipeline", "time-series", "duckdb", "clickhouse",
-        "full-text-search",
+        "full-text-search", "data-analysis", "data-science", "jupyter", "notebook",
+        "business-intelligence", "object-storage", "s3-compatible",
     ]),
     ("Mobile", &[
         "android", "ios", "mobile", "react-native", "flutter", "iphone", "ipad",
@@ -1324,19 +1371,23 @@ const RULES: &[(&str, &[&str])] = &[
         "automation", "workflow", "home-automation", "home automation", "scraper",
         "scraping", "web-scraping", "cron", "bot", "n8n", "smart home", "iot",
         "home assistant", "homeassistant", "mqtt", "zigbee", "webhooks",
-        "scheduler", "ansible", "terraform",
+        "scheduler", "ansible", "terraform", "task-queue", "background-jobs",
+        "job-queue", "orchestration", "browser-automation", "rpa",
     ]),
     ("Productivity", &[
         "note-taking", "notes", "todo", "task-manager", "task manager", "calendar",
         "email client", "wiki", "knowledge-base", "knowledge base", "office",
-        "note taking", "personal knowledge",
+        "note taking", "personal knowledge", "project-management", "kanban",
+        "document-management", "rss", "feed-reader", "bookmarks", "read-it-later",
+        "habit-tracker", "recipe", "meal-planning", "whiteboard",
     ]),
     ("Web & Frontend", &[
         "web", "frontend", "front-end", "react", "vue", "svelte", "angular", "css",
         "browser", "website", "web framework", "web-framework", "http server",
         "static site", "landing page", "ui components", "component library",
         "tailwind", "javascript framework", "nextjs", "astro", "cms", "wordpress",
-        "browser-extension", "wasm", "pwa", "design-system",
+        "browser-extension", "wasm", "pwa", "design-system", "chrome-extension",
+        "static-site-generator", "blog", "web-components", "headless-cms",
     ]),
     ("System & OS", &[
         "linux", "kernel", "operating-system", "operating system", "window manager",
@@ -1347,23 +1398,65 @@ const RULES: &[(&str, &[&str])] = &[
         "compositor", "wayland", "sync", "synchronization", "file-sharing",
         "file sharing", "networking", "proxy", "reverse-proxy", "container",
         "containers", "observability", "metrics", "remote-desktop", "selfhosted",
-        "cloud storage", "file transfer",
+        "cloud storage", "file transfer", "airdrop", "home-lab", "raspberry-pi", "proxmox",
+        "nas", "web-server", "devops", "ci-cd", "github-actions", "gitops",
+        "infrastructure-as-code", "logging", "tracing", "paas", "deployment",
+        "nextcloud", "tailscale", "headscale", "dashboard",
+    ]),
+    ("Communication", &[
+        "chat", "messaging", "matrix", "mastodon", "fediverse", "social network",
+        "forum", "video conferencing", "voice chat", "irc", "xmpp", "activitypub",
+        "decentralized social", "community platform", "slack alternative",
+        "discord alternative", "email server", "mail server",
+    ]),
+    ("Finance & Business", &[
+        "finance", "budgeting", "budget", "accounting", "invoicing", "crm", "erp",
+        "ecommerce", "e-commerce", "commerce", "payments", "billing", "payroll",
+        "inventory", "point of sale", "bookkeeping", "expense", "portfolio tracker",
+        "personal finance", "helpdesk", "ticketing",
+    ]),
+    ("Learning & Lists", &[
+        "awesome", "awesome-list", "curated list", "learning", "tutorial",
+        "interview", "education", "course", "roadmap", "cheatsheet", "free resources",
+        "public apis", "coding challenges", "exercises", "documentation examples",
     ]),
     ("Dev Tools", &[
         "cli", "command-line", "command line", "terminal", "editor", "ide", "git",
         "compiler", "linter", "formatter", "debugger", "devtools", "developer tools",
         "sdk", "api client", "code editor", "text editor", "programming",
         "build tool", "testing", "documentation", "vim", "neovim", "lsp",
-        "language-server", "language server", "tui", "static-analysis",
+        "language-server", "language server", "tui", "static-analysis", "bundler",
+        "vite", "webpack", "runtime", "graphql", "rest-api", "backend", "baas",
+        "headless", "boilerplate", "starter", "template", "scaffolding",
+        "monorepo", "code-review", "profiler", "electron", "tauri",
     ]),
 ];
 
 // Platform topics describe where it runs, not what it's for — worth less.
-const PLATFORM_TOPICS: &[&str] = &["android", "ios", "linux", "windows", "macos", "flutter"];
+// Platform + framework/stack topics describe where/how it runs, not what
+// it's for — worth less than purpose keywords.
+const STACK_TOPICS: &[&str] = &[
+    "android", "ios", "linux", "windows", "macos", "flutter", "react", "vue",
+    "angular", "svelte", "nextjs", "astro", "tailwind", "docker", "kubernetes",
+    "electron", "tauri", "typescript", "javascript", "python", "rust", "go",
+];
 
 fn categorize(repo: &Repo) -> &'static str {
     let norm = |t: &str| t.to_lowercase().replace(['-', '_'], " ");
-    let name = format!(" {} ", norm(&repo.name));
+    // Split camelCase and dots: "openWebUI" -> "open web ui", "next.js" -> "next js"
+    let split_name = |raw: &str| {
+        let mut out = String::new();
+        let chars: Vec<char> = raw.chars().collect();
+        for (i, c) in chars.iter().enumerate() {
+            if c.is_uppercase() && i > 0 && chars[i - 1].is_lowercase() {
+                out.push(' ');
+            }
+            out.push(if matches!(c, '-' | '_' | '.') { ' ' } else { *c });
+        }
+        out.to_lowercase()
+    };
+    let owner = repo.full_name.split('/').next().unwrap_or("");
+    let name = format!(" {} {} ", split_name(&repo.name), split_name(owner));
     let desc = format!(" {} ", norm(&repo.description));
     let topics: Vec<String> = repo.topics.iter().map(|t| norm(t)).collect();
 
@@ -1371,14 +1464,31 @@ fn categorize(repo: &Repo) -> &'static str {
     for (category, keywords) in RULES {
         let mut topic_score = 0i32;
         let mut score = 0i32;
+        // Dedupe synonyms that normalize identically ("machine-learning" ==
+        // "machine learning") so they don't double-count.
+        let mut seen: HashSet<String> = HashSet::new();
         for kw in *keywords {
             let kw = norm(kw);
-            // Exact topic match, tolerant of hyphens and plurals ("photos" ~ "photo").
-            if topics.iter().any(|t| *t == kw || *t == format!("{kw}s") || format!("{t}s") == kw) {
-                topic_score += if PLATFORM_TOPICS.contains(&kw.as_str()) { 1 } else { 3 };
+            if !seen.insert(kw.clone()) {
+                continue;
             }
-            // Name: whole word (or plural), or a bounded phrase — never a raw
-            // substring ("unity" must not match "community").
+            let kw_words: Vec<&str> = kw.split_whitespace().collect();
+            // Topic: exact (plural-tolerant) = 3; keyword words subset of a
+            // compound topic ("llm" in "llm inference") = 2. Stack/platform
+            // topics describe implementation, not purpose: worth 1.
+            let mut topic_hit = 0i32;
+            for t in &topics {
+                if *t == kw || *t == format!("{kw}s") || format!("{t}s") == kw {
+                    topic_hit = topic_hit.max(3);
+                } else if kw_words.iter().all(|w| {
+                    t.split_whitespace().any(|tw| tw == *w || tw == format!("{w}s"))
+                }) {
+                    topic_hit = topic_hit.max(2);
+                }
+            }
+            if topic_hit > 0 {
+                topic_score += if STACK_TOPICS.contains(&kw.as_str()) { 1 } else { topic_hit };
+            }
             let name_hit = if kw.contains(' ') {
                 name.contains(&format!(" {kw} "))
             } else {
@@ -1387,13 +1497,12 @@ fn categorize(repo: &Repo) -> &'static str {
             if name_hit {
                 score += 2;
             }
-            // Description: short keywords need boundaries; "terminal emulator"
-            // is a System thing, not Emulation.
             if kw == "emulator" && desc.contains("terminal emulator") {
                 continue;
             }
             if kw.len() <= 3 {
-                let hit = [" ", ",", ".", ":", ";", ")", "!"].iter()
+                let hit = [" ", ",", ".", ":", ";", ")", "!", "?", "\"", "/", "]"]
+                    .iter()
                     .any(|end| desc.contains(&format!(" {kw}{end}")))
                     || desc.contains(&format!("({kw} "));
                 if hit {
@@ -1403,7 +1512,7 @@ fn categorize(repo: &Repo) -> &'static str {
                 score += 1;
             }
         }
-        score += topic_score.min(6); // cap topic stacking
+        score += topic_score.min(6);
         if score > best.1 {
             best = (category, score);
         }
@@ -1520,8 +1629,8 @@ fn health_of(repo: &Value) -> &'static str {
         .unwrap_or(0);
     let days = parse_date_days(pushed);
     match days {
-        Some(d) if now_days - d <= 90 => "active",
-        Some(d) if now_days - d <= 365 => "quiet",
+        Some(d) if now_days - d <= 180 => "active",
+        Some(d) if now_days - d <= 730 => "quiet",
         Some(_) => "stale",
         None => "unknown",
     }
@@ -1576,11 +1685,18 @@ fn repo_matches(state: &Value, repo: &Value, query: &str) -> bool {
                 },
                 "stars" => {
                     let n = repo.get("stars").and_then(|s| s.as_u64()).unwrap_or(0);
-                    if let Some(x) = v.strip_prefix('>') {
-                        x.parse::<u64>().map(|x| n > x).unwrap_or(true)
-                    } else if let Some(x) = v.strip_prefix('<') {
-                        x.parse::<u64>().map(|x| n < x).unwrap_or(true)
-                    } else { true }
+                    let (op, num) = if let Some(x) = v.strip_prefix(">=") { (">=", x) }
+                        else if let Some(x) = v.strip_prefix("<=") { ("<=", x) }
+                        else if let Some(x) = v.strip_prefix('>') { (">", x) }
+                        else if let Some(x) = v.strip_prefix('<') { ("<", x) }
+                        else { ("=", v) };
+                    match num.parse::<u64>() {
+                        Ok(x) => match op {
+                            ">=" => n >= x, "<=" => n <= x,
+                            ">" => n > x, "<" => n < x, _ => n == x,
+                        },
+                        Err(_) => false,
+                    }
                 }
                 _ => haystack.contains(&tok.replace(['-', '_'], " ")),
             }
@@ -1637,17 +1753,21 @@ fn cli(args: &[String]) -> i32 {
         }
         "list" => {
             let mut query = String::new();
+            let mut category = String::new();
             let mut limit = 50usize;
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
-                    "--category" if i + 1 < args.len() => { query.push_str(&format!("cat:{} ", args[i + 1])); i += 2; }
+                    "--category" if i + 1 < args.len() => { category = args[i + 1].clone(); i += 2; }
                     "--status" if i + 1 < args.len() => { query.push_str(&format!("status:{} ", args[i + 1])); i += 2; }
                     "--limit" if i + 1 < args.len() => { limit = args[i + 1].parse().unwrap_or(50); i += 2; }
                     _ => i += 1,
                 }
             }
-            for hit in search_catalog(&state, &query, limit) {
+            for hit in search_catalog(&state, &query, usize::MAX).into_iter()
+                .filter(|h| category.is_empty()
+                    || h["category"].as_str().map(|c| c.eq_ignore_ascii_case(&category)).unwrap_or(false))
+                .take(limit) {
                 println!("{}  ★{}  [{}]", hit["full_name"].as_str().unwrap_or(""),
                     hit["stars"].as_u64().unwrap_or(0), hit["category"].as_str().unwrap_or(""));
             }
@@ -1727,7 +1847,9 @@ fn mcp_call(name: &str, args: &Value) -> Value {
     let repos = state_repos(&state);
     match name {
         "search_stars" => {
-            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            let Some(query) = args.get("query").and_then(|v| v.as_str()) else {
+                return json!({"error": "search_stars requires a query string"});
+            };
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
             json!(search_catalog(&state, query, limit.min(100)))
         }
@@ -1754,7 +1876,7 @@ fn mcp_call(name: &str, args: &Value) -> Value {
                    "source": state.get("source")})
         }
         "recent_changes" => {
-            let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
+            let limit = (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize).min(100);
             let entries = state.pointer("/inbox/entries")
                 .and_then(|v| v.as_array()).cloned().unwrap_or_default();
             json!(entries.into_iter().take(limit).collect::<Vec<_>>())
@@ -1773,10 +1895,14 @@ fn mcp_serve() -> i32 {
         let Ok(req) = serde_json::from_str::<Value>(&line) else { continue };
         let id = req.get("id").cloned();
         let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+        let mut rpc_error: Option<Value> = None;
         let result = match method {
             "initialize" => Some(json!({
-                "protocolVersion": req.pointer("/params/protocolVersion")
-                    .cloned().unwrap_or(json!("2024-11-05")),
+                "protocolVersion": match req.pointer("/params/protocolVersion")
+                    .and_then(|v| v.as_str()) {
+                    Some(v @ ("2024-11-05" | "2025-03-26" | "2025-06-18")) => v,
+                    _ => "2024-11-05",
+                },
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "staryard", "version": env!("CARGO_PKG_VERSION")},
             })),
@@ -1786,13 +1912,25 @@ fn mcp_serve() -> i32 {
                 let name = req.pointer("/params/name").and_then(|v| v.as_str()).unwrap_or("");
                 let args = req.pointer("/params/arguments").cloned().unwrap_or(json!({}));
                 let out = mcp_call(name, &args);
+                let is_err = out.get("error").is_some();
                 Some(json!({"content": [{"type": "text",
-                    "text": serde_json::to_string_pretty(&out).unwrap_or_default()}]}))
+                    "text": serde_json::to_string_pretty(&out).unwrap_or_default()}],
+                    "isError": is_err}))
             }
-            _ => None, // notifications and unknown methods: no reply
+            _ => {
+                if id.is_some() {
+                    rpc_error = Some(json!({"code": -32601,
+                        "message": format!("method not found: {method}")}));
+                }
+                None
+            }
         };
-        if let (Some(id), Some(result)) = (id, result) {
-            let resp = json!({"jsonrpc": "2.0", "id": id, "result": result});
+        if let Some(id) = id {
+            let resp = match (result, rpc_error) {
+                (Some(result), _) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                (None, Some(err)) => json!({"jsonrpc": "2.0", "id": id, "error": err}),
+                (None, None) => continue,
+            };
             let _ = writeln!(stdout, "{resp}");
             let _ = stdout.flush();
         }
@@ -1843,7 +1981,14 @@ mod tests {
         assert_eq!(categorize(&repo("neovim", "Vim-fork focused on extensibility and usability", &[])), "Dev Tools");
         assert_eq!(categorize(&repo("community-tools", "Tools for our community", &[])), "Other");
         assert_eq!(categorize(&repo("alacritty", "A cross-platform, OpenGL terminal emulator", &["terminal"])), "Dev Tools");
-        assert_eq!(categorize(&repo("localsend", "Share files to nearby devices", &["flutter", "android", "ios", "file-sharing"])), "System & OS");
+        assert_eq!(categorize(&repo("localsend", "An open source cross-platform alternative to AirDrop", &["flutter", "android", "ios", "file-sharing"])), "System & OS");
+        // v2.4: modern domains + compound topics + new categories.
+        assert_eq!(categorize(&repo("servers", "Model Context Protocol servers", &["mcp", "mcp-server"])), "AI & ML");
+        assert_eq!(categorize(&repo("mealie", "A self hosted recipe manager and meal planner", &["vue", "recipe"])), "Productivity");
+        assert_eq!(categorize(&repo("mastodon", "A decentralized social network", &["fediverse", "activitypub"])), "Communication");
+        assert_eq!(categorize(&repo("actual", "A local-first personal finance app", &["budgeting", "finance"])), "Finance & Business");
+        assert_eq!(categorize(&repo("awesome-python", "A curated list of awesome Python frameworks", &["awesome-list"])), "Learning & Lists");
+        assert_eq!(categorize(&repo("navidrome", "Modern Music Server and Streamer", &["music-server", "self-hosted"])), "Media & Design");
     }
 
     #[test]
