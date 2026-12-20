@@ -177,6 +177,7 @@
     background:none;border:0;color:var(--text);padding:0;cursor:pointer;text-align:left;display:block}
   .card .name:hover{text-decoration:underline;text-underline-offset:3px}
   .card .owner{color:var(--muted);font-size:13px;line-height:20px}
+  .badge .near{color:var(--accent);opacity:.85}
   .badge{margin-left:auto;flex:none;color:var(--muted);font-size:12px;line-height:16px;white-space:nowrap;
     align-self:flex-start;padding-top:3px}
   .desc{color:var(--secondary);font-size:14px;line-height:1.5;flex:1;display:-webkit-box;
@@ -805,7 +806,8 @@ function normalizeRepo(r){
     license: str(r.license), updated_at: str(r.updated_at), pushed_at: str(r.pushed_at),
     created_at: str(r.created_at), starred_at: str(r.starred_at) || null,
     archived: !!r.archived, fork: !!r.fork,
-    category: CATEGORIES.includes(r.category) ? r.category : "Other"};
+    category: CATEGORIES.includes(r.category) ? r.category : "Other",
+    near_category: CATEGORIES.includes(r.near_category) ? r.near_category : ""};
 }
 function normalizePersonal(v){
   const out = {};
@@ -1525,7 +1527,12 @@ function card(r){
       '<div><button class="name" data-open="' + esc(r.full_name) + '" data-focus-key="open:' + esc(r.full_name) +
       '"' + (selecting ? ' aria-pressed="' + selected.has(r.full_name) + '"' : "") +
       ' title="Open details, notes, README">' + esc(r.name) + '</button><div class="owner">' + esc(r.owner) + "</div></div>" +
-      '<span class="badge catlabel">' + esc(cat) + "</span></div>" +
+      '<span class="badge catlabel">' + esc(cat) +
+      (r.near_category && cat === r.category
+        ? ' <span class="near" title="Close call — auto-categorization nearly picked ' +
+          esc(r.near_category) + '. Fix with the dropdown below if wrong.">near ' +
+          esc(r.near_category) + "</span>"
+        : "") + "</span></div>" +
     '<div class="desc">' + esc(r.description || "No description on GitHub.") + "</div>" +
     (r.topics.length ? '<div class="topics">' + r.topics.slice(0,4).map(t =>
       '<button class="topic" data-topic="' + esc(t) + '" data-focus-key="topic:' + esc(t) + '">' + esc(t) + "</button>").join("") + "</div>" : "") +
@@ -2104,7 +2111,8 @@ function matchToken(r, pers, t){
       case "owner": return r.owner.toLowerCase() === v;
       case "license": return (r.license || "").toLowerCase() === v;
       case "is": return v === "archived" ? r.archived : v === "fork" ? r.fork :
-        v === "self-hosted" || v === "selfhosted" ? isSelfHosted(r) : false;
+        v === "self-hosted" || v === "selfhosted" ? isSelfHosted(r) :
+        v === "uncertain" ? (!!r.near_category && catOf(r) === r.category) : false;
       case "has": case "no": {
         const has = v === "note" ? !!pers.note :
           v === "status" ? !!pers.status :
@@ -2288,7 +2296,7 @@ function openHelp(){
     ["updated:<90d", "Pushed within 90 days — updated:>365d for stale"],
     ["starred:<30d", "Starred within 30 days"],
     ['"self hosted"', "Quoted phrase matches literally"],
-    ["is:self-hosted", "Also is:archived and is:fork"],
+    ["is:self-hosted", "Also is:archived, is:fork, is:uncertain (close category call)"],
     ["has:note", "Has a note — also tag, status, license, homepage"],
     ["no:status", "Missing a status — same fields as has:"],
     ["-word", "Exclude a plain word"],

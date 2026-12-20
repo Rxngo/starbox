@@ -50,6 +50,10 @@ struct Repo {
     archived: bool,
     fork: bool,
     category: String,
+    /// Runner-up category when the auto-categorization was close
+    /// (empty = confident). Powers the "near X" badge + is:uncertain.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    near_category: String,
 }
 
 /// Where persistent state lives: $STARYARD_DATA_DIR, else ~/.staryard.
@@ -1837,8 +1841,11 @@ fn to_repo(v: &Value, starred_at: Option<String>) -> Repo {
         archived: v.get("archived").and_then(|x| x.as_bool()).unwrap_or(false),
         fork: v.get("fork").and_then(|x| x.as_bool()).unwrap_or(false),
         category: String::new(),
+        near_category: String::new(),
     };
-    repo.category = categorize(&repo).to_string();
+    let (cat, near) = categorize_scored(&repo);
+    repo.category = cat.to_string();
+    repo.near_category = near.map(String::from).unwrap_or_default();
     repo
 }
 
@@ -1986,6 +1993,14 @@ const STACK_TOPICS: &[&str] = &[
 ];
 
 fn categorize(repo: &Repo) -> &'static str {
+    categorize_scored(repo).0
+}
+
+/// Best category + runner-up when the margin is thin (<=1 point with a
+/// real runner-up score, or Other on a single weak signal). The runner-up
+/// is surfaced so users can spot-check close calls instead of trusting
+/// a coin flip.
+fn categorize_scored(repo: &Repo) -> (&'static str, Option<&'static str>) {
     let norm = |t: &str| t.to_lowercase().replace(['-', '_'], " ");
     // Split camelCase and dots: "openWebUI" -> "open web ui", "next.js" -> "next js"
     let split_name = |raw: &str| {
@@ -2004,7 +2019,7 @@ fn categorize(repo: &Repo) -> &'static str {
     let desc = format!(" {} ", norm(&repo.description));
     let topics: Vec<String> = repo.topics.iter().map(|t| norm(t)).collect();
 
-    let mut best: (&'static str, i32) = ("Other", 1); // score floor: need >= 2
+    let mut scores: Vec<(&'static str, i32)> = Vec::new();
     for (category, keywords) in RULES {
         let mut topic_score = 0i32;
         let mut score = 0i32;
@@ -2057,11 +2072,19 @@ fn categorize(repo: &Repo) -> &'static str {
             }
         }
         score += topic_score.min(6);
-        if score > best.1 {
-            best = (category, score);
-        }
+        scores.push((category, score));
     }
-    best.0
+    // Stable sort: ties keep RULES order, as before.
+    scores.sort_by(|a, b| b.1.cmp(&a.1));
+    let (top_cat, top_score) = scores.first().copied().unwrap_or(("Other", 0));
+    if top_score < 2 {
+        // Other, but one weak signal points somewhere — worth a look.
+        return ("Other", (top_score == 1).then_some(top_cat));
+    }
+    let near = scores.get(1)
+        .filter(|(_, second)| *second >= 2 && top_score - second <= 1)
+        .map(|(cat, _)| *cat);
+    (top_cat, near)
 }
 
 // ---------- HTTP helpers ----------
@@ -2416,6 +2439,13 @@ fn repo_matches(state: &Value, repo: &Value, query: &str) -> bool {
                             || get("description").contains("self hosted")
                             || get("description").contains("homelab")
                     }
+                    "uncertain" => {
+                        // Close auto-categorization with no manual override.
+                        let overridden = category_for(state, repo)
+                            != repo.get("category").and_then(|c| c.as_str()).unwrap_or("");
+                        !overridden && repo.get("near_category")
+                            .and_then(|c| c.as_str()).map(|c| !c.is_empty()).unwrap_or(false)
+                    }
                     _ => false,
                 },
                 "has" => present(v).unwrap_or(false),
@@ -2450,6 +2480,7 @@ fn repo_summary(state: &Value, repo: &Value) -> Value {
         "full_name": repo.get("full_name"),
         "description": repo.get("description"),
         "category": category_for(state, repo),
+        "near_category": repo.get("near_category"),
         "language": repo.get("language"),
         "stars": repo.get("stars"),
         "health": health_of(repo),
@@ -2589,7 +2620,7 @@ fn cli(cmd: &Command) -> i32 {
 fn mcp_tools() -> Value {
     json!([
         {"name": "search_stars",
-         "description": "Search the user's StarYard catalog of GitHub starred projects. Operators (combine freely, prefix any with - to negate, e.g. -cat:games): lang:rust, cat:ai, cat:dev-tools, topic:llm, owner:torvalds, license:mit, status:want, status:using, status:reference, status:dead, tag:self-host, health:active, health:quiet, health:stale, health:archived, stars:>1000, stars:<=50, is:archived, is:fork, is:self-hosted, has:note, has:tag, has:status, has:license, has:homepage, no:note, no:tag, no:status, no:license, no:homepage, updated:<90d (pushed within 90 days), updated:>365d (stale), starred:<30d. Quoted phrases match literally: \"self hosted\". Plain words match name, description, topics, category, language, notes, and tags.",
+         "description": "Search the user's StarYard catalog of GitHub starred projects. Operators (combine freely, prefix any with - to negate, e.g. -cat:games): lang:rust, cat:ai, cat:dev-tools, topic:llm, owner:torvalds, license:mit, status:want, status:using, status:reference, status:dead, tag:self-host, health:active, health:quiet, health:stale, health:archived, stars:>1000, stars:<=50, is:archived, is:fork, is:self-hosted, is:uncertain (close auto-categorization), has:note, has:tag, has:status, has:license, has:homepage, no:note, no:tag, no:status, no:license, no:homepage, updated:<90d (pushed within 90 days), updated:>365d (stale), starred:<30d. Quoted phrases match literally: \"self hosted\". Plain words match name, description, topics, category, language, notes, and tags.",
          "inputSchema": {"type": "object", "properties": {
              "query": {"type": "string"},
              "limit": {"type": "integer", "default": 20}},
@@ -2768,6 +2799,7 @@ mod tests {
             archived: false,
             fork: false,
             category: String::new(),
+            near_category: String::new(),
         }
     }
 
@@ -3014,5 +3046,24 @@ mod tests {
         assert!(repo_matches(&state, &repos[0], "updated:<90d"));
         assert!(!repo_matches(&state, &repos[0], "updated:>90d"));
         assert!(!repo_matches(&state, &repos[0], "starred:<90d")); // no starred_at
+    }
+
+    #[test]
+    fn categorize_confidence() {
+        // Clear winner: no runner-up.
+        let (cat, near) = categorize_scored(
+            &repo("ollama", "Get up and running with large language models", &["llm", "ai"]));
+        assert_eq!(cat, "AI & ML");
+        assert_eq!(near, None);
+        // No signal at all: Other, nothing near.
+        assert_eq!(categorize_scored(&repo("mystery", "Does a thing", &[])),
+                   ("Other", None));
+        // is:uncertain matches only un-overridden close calls.
+        let mut state = catalog_state();
+        state["repos"][0]["near_category"] = json!("Games");
+        let repos = state_repos(&state).to_vec();
+        assert!(repo_matches(&state, &repos[0], "is:uncertain"));
+        state["overrides"]["42"] = json!("Games");
+        assert!(!repo_matches(&state, &repos[0], "is:uncertain"));
     }
 }
