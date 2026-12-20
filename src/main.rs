@@ -1239,7 +1239,10 @@ fn export_file(body: &str) -> Result<Value, (u16, String)> {
     }
 }
 
-fn graphql(token: &str, query: &str, variables: Value) -> Result<Value, String> {
+/// Returns (data, per-alias errors). Partial data + errors is normal
+/// GraphQL; callers count per-alias instead of assuming whole-batch success.
+fn graphql(token: &str, query: &str, variables: Value)
+    -> Result<(Value, Vec<(String, String)>), String> {
     let agent = agent();
     let mut resp = agent
         .post("https://api.github.com/graphql")
@@ -1251,21 +1254,25 @@ fn graphql(token: &str, query: &str, variables: Value) -> Result<Value, String> 
     let body: Value = resp.body_mut().read_json()
         .map_err(|_| "GitHub sent something unreadable.".to_string())?;
     if code != 200 {
-        return Err(format!("GitHub API error {code}."));
+        let msg = body.get("message").and_then(|m| m.as_str())
+            .map(|m| format!("GitHub: {m} (HTTP {code})"))
+            .unwrap_or_else(|| format!("GitHub API error {code}."));
+        return Err(msg);
     }
-    // Partial data + errors is normal GraphQL (one renamed repo in a batch):
-    // return the data and let callers handle missing aliases per-item.
+    let errors: Vec<(String, String)> = body.get("errors").and_then(|e| e.as_array())
+        .map(|arr| arr.iter().map(|e| {
+            let alias = e.pointer("/path/0").and_then(|p| p.as_str()).unwrap_or("").to_string();
+            let msg = e.get("message").and_then(|m| m.as_str()).unwrap_or("GraphQL error").to_string();
+            (alias, msg)
+        }).collect())
+        .unwrap_or_default();
     if let Some(data) = body.get("data").filter(|d| !d.is_null()) {
-        return Ok(data.clone());
+        return Ok((data.clone(), errors));
     }
-    if let Some(errors) = body.get("errors").and_then(|e| e.as_array()) {
-        if !errors.is_empty() {
-            let msg = errors[0].get("message").and_then(|m| m.as_str())
-                .unwrap_or("GraphQL error");
-            return Err(msg.to_string());
-        }
+    if let Some((_, msg)) = errors.first() {
+        return Err(msg.clone());
     }
-    Ok(json!({}))
+    Ok((json!({}), errors))
 }
 
 /// POST /api/unstar {"repos": ["owner/repo", ...]} — needs a token with
@@ -1341,9 +1348,12 @@ fn lists_sync(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
     }
 
     // Existing lists.
-    let data = graphql(token,
+    let (data, list_errors) = graphql(token,
         "query { viewer { lists(first: 100) { nodes { id name } } } }", json!({}))
         .map_err(|e| (502, e))?;
+    if !list_errors.is_empty() && data.pointer("/viewer/lists/nodes").is_none() {
+        return Err((502, format!("Reading your GitHub Lists failed: {}", list_errors[0].1)));
+    }
     let mut list_ids: HashMap<String, String> = HashMap::new();
     if let Some(nodes) = data.pointer("/viewer/lists/nodes").and_then(|v| v.as_array()) {
         for n in nodes {
@@ -1363,7 +1373,7 @@ fn lists_sync(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
     };
     for cat in &cats {
         if list_ids.contains_key(&cat.to_lowercase()) { continue; }
-        let data = graphql(token,
+        let (data, _) = graphql(token,
             "mutation($name: String!) { createUserList(input: {name: $name, description: \"Organized by StarYard\", isPrivate: true}) { list { id } } }",
             json!({"name": cat})).map_err(|e| (502, format!("Creating list {cat}: {e}")))?;
         let id = data.pointer("/createUserList/list/id").and_then(|v| v.as_str())
@@ -1375,7 +1385,12 @@ fn lists_sync(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
     // Repo node IDs in batches, then aliased membership mutations.
     let mut synced = 0usize;
     let mut errors: Vec<Value> = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(120);
     for chunk in items.chunks(20) {
+        if Instant::now() > deadline {
+            errors.push(json!({"error": "Stopped after 2 minutes — run Sync Lists again to continue."}));
+            break;
+        }
         let mut query = String::from("query {");
         for (i, (repo, _)) in chunk.iter().enumerate() {
             let (owner, name) = repo.split_once('/').unwrap();
@@ -1383,7 +1398,7 @@ fn lists_sync(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
         }
         query.push('}');
         let data = match graphql(token, &query, json!({})) {
-            Ok(d) => d,
+            Ok((d, _)) => d,
             Err(e) => { errors.push(json!({"error": e})); continue; }
         };
         let mut mutation = String::from("mutation {");
@@ -1401,7 +1416,18 @@ fn lists_sync(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
         mutation.push('}');
         if count == 0 { continue; }
         match graphql(token, &mutation, json!({})) {
-            Ok(_) => synced += count,
+            Ok((data, gql_errors)) => {
+                // Count per-alias: a partially failed chunk must not
+                // overcount synced repos.
+                for (i, (repo, _)) in chunk.iter().enumerate() {
+                    let alias = format!("m{i}");
+                    if data.get(&alias).is_some() && !data[&alias].is_null() {
+                        synced += 1;
+                    } else if let Some((_, msg)) = gql_errors.iter().find(|(a, _)| *a == alias) {
+                        errors.push(json!({"input": repo, "error": msg}));
+                    }
+                }
+            }
             Err(e) => errors.push(json!({"error": e})),
         }
         std::thread::sleep(Duration::from_millis(300));

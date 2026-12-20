@@ -1243,15 +1243,18 @@ function render(){
   });
   document.querySelectorAll(".topic").forEach(t => t.onclick = e => {
     e.stopPropagation();
+    if(selecting){ const card = t.closest(".card"); if(card) togglePick(card.dataset.repo, e.shiftKey); return; }
     appendSearch("topic:" + t.dataset.topic);
   });
   document.querySelectorAll("[data-ptag]").forEach(t => t.onclick = e => {
     e.stopPropagation();
+    if(selecting){ const card = t.closest(".card"); if(card) togglePick(card.dataset.repo, e.shiftKey); return; }
     appendSearch("tag:" + t.dataset.ptag);
   });
   document.querySelectorAll(".card").forEach(c => c.onclick = e => {
     if(selecting){
-      if(e.target.closest("a,select")) return;
+      if(e.target.closest("select")) return;
+      if(e.target.closest("a")) e.preventDefault();
       togglePick(c.dataset.repo, e.shiftKey);
       return;
     }
@@ -1762,13 +1765,15 @@ window.addEventListener("resize", () => {
 });
 
 // ---------- GitHub write-back: unstar + Lists sync ----------
+let unstarInFlight = false;
 async function unstarRepos(list){
-  if(!list.length) return;
+  if(!list.length || unstarInFlight) return;
   if(!$("token").value.trim())
     return toast("Unstarring needs a GitHub token with star-write access (classic PAT with `user` scope) — paste one under Token, or use Connect GitHub.");
   if(!confirm("Unstar " + list.length + " project(s) on GitHub? They'll leave your catalog too."))
     return;
-  let done = 0; const failures = [];
+  let done = 0; const failures = []; const confirmed = new Set();
+  unstarInFlight = true;
   try{
     for(let i = 0; i < list.length; i += 200){
       const chunk = list.slice(i, i + 200);
@@ -1778,9 +1783,10 @@ async function unstarRepos(list){
       if(!res.ok || data.error) throw new Error(data.error || ("HTTP " + res.status));
       done += data.unstarred || 0;
       failures.push(...(data.errors || []));
+      const chunkFailed = new Set((data.errors || []).map(e => e.input));
+      chunk.forEach(r => { if(!chunkFailed.has(r.full_name)) confirmed.add(r.full_name); });
     }
-    const failed = new Set(failures.map(e => e.input));
-    repos = repos.filter(r => !list.includes(r) || failed.has(r.full_name));
+    repos = repos.filter(r => !confirmed.has(r.full_name));
     selected.clear();
     store("staryard.repos", JSON.stringify(repos));
     toast("Unstarred " + done + " project(s)." +
@@ -1788,7 +1794,16 @@ async function unstarRepos(list){
         failures.slice(0,2).map(e => e.input + " — " + e.error).join(" · ") : ""),
       failures.length === 0);
     render();
-  }catch(e){ toast(e.message); }
+  }catch(e){
+    // Earlier chunks may already be unstarred on GitHub — reflect that.
+    if(confirmed.size){
+      repos = repos.filter(r => !confirmed.has(r.full_name));
+      selected.clear();
+      store("staryard.repos", JSON.stringify(repos));
+      render();
+      toast("Unstarred " + confirmed.size + " project(s), then hit an error: " + e.message);
+    }else toast(e.message);
+  }finally{ unstarInFlight = false; }
 }
 $("listsBtn").onclick = async () => {
   if(!repos.length) return toast("Load your stars first.");
