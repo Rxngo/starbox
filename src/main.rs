@@ -269,7 +269,7 @@ fn github_post_form(url: &str, form: &[(&str, &str)]) -> Result<Value, (u16, Str
         .send(body.as_str())
         .map_err(|e| (502, format!("Could not reach github.com: {e}")))?;
     let code = resp.status().as_u16();
-    let data = resp.body_mut().read_json::<Value>()
+    let data = read_json_capped(&mut resp, 64 * 1024)
         .map_err(|e| (502, format!("GitHub sent something unreadable (HTTP {code}): {e}")))?;
     if code >= 500 {
         return Err((502, format!("GitHub OAuth is having trouble (HTTP {code}). Try again in a moment.")));
@@ -499,8 +499,19 @@ fn main() {
 /// binary and the desktop app (which serves the same UI in a native window).
 pub fn serve(port: u16) -> std::io::Result<()> {
     let addr = format!("127.0.0.1:{port}");
-    let server = Arc::new(Server::http(&addr)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::AddrInUse, e.to_string()))?);
+    let server = Arc::new(Server::http(&addr).map_err(|e| {
+        // tiny_http boxes the io error; recover its kind so AddrInUse is
+        // only claimed when the port really is taken (desktop app checks).
+        let msg = e.to_string();
+        let kind = if msg.contains("Address already in use") {
+            std::io::ErrorKind::AddrInUse
+        } else if msg.contains("Permission denied") {
+            std::io::ErrorKind::PermissionDenied
+        } else {
+            std::io::ErrorKind::Other
+        };
+        std::io::Error::new(kind, format!("could not listen on {addr}: {msg}"))
+    })?);
     let cache: Cache = Arc::new(Mutex::new(HashMap::new()));
 
     println!("⭐ StarYard is running at http://{addr}");
@@ -517,7 +528,7 @@ pub fn serve(port: u16) -> std::io::Result<()> {
             continue;
         }
         let cache = Arc::clone(&cache);
-        std::thread::spawn(move || {
+        let spawned = std::thread::Builder::new().spawn(move || {
             struct Slot;
             impl Drop for Slot {
                 fn drop(&mut self) { ACTIVE_HANDLERS.fetch_sub(1, Ordering::SeqCst); }
@@ -525,9 +536,32 @@ pub fn serve(port: u16) -> std::io::Result<()> {
             let _slot = Slot; // released even if handle() panics
             handle(request, cache);
         });
+        if spawned.is_err() {
+            // Thread creation failed (resource exhaustion): free the slot
+            // and keep accepting rather than panicking the whole server.
+            ACTIVE_HANDLERS.fetch_sub(1, Ordering::SeqCst);
+        }
     }
     #[allow(unreachable_code)]
     Ok(())
+}
+
+/// GITHUB_TOKEN env fallback (reads only). A malformed value used to be
+/// silently discarded — warn once on stderr so rate limits aren't a mystery.
+fn env_token() -> Option<String> {
+    static WARNED: OnceLock<()> = OnceLock::new();
+    let raw = std::env::var("GITHUB_TOKEN").ok()?;
+    let t = raw.trim().strip_prefix("Bearer ").unwrap_or(raw.trim()).trim().to_string();
+    if t.is_empty() {
+        return None;
+    }
+    if t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')) {
+        Some(t)
+    } else {
+        WARNED.get_or_init(|| eprintln!(
+            "Warning: GITHUB_TOKEN is set but doesn't look like a GitHub token; ignoring it."));
+        None
+    }
 }
 
 fn handle(mut req: tiny_http::Request, cache: Cache) {
@@ -574,10 +608,7 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
     let is_write = matches!(path.as_str(), "/api/unstar" | "/api/lists-sync");
     let token = match parse_token_header(header_value(&req, "x-github-token").as_deref()) {
         Ok(Some(t)) => Some(t),
-        Ok(None) if !is_write => std::env::var("GITHUB_TOKEN").ok()
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty()
-                && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))),
+        Ok(None) if !is_write => env_token(),
         Ok(None) => None,
         Err((code, msg)) => {
             let _ = req.respond(
@@ -666,11 +697,15 @@ fn agent() -> ureq::Agent {
             let proxy_url = std::env::var("HTTPS_PROXY")
                 .or_else(|_| std::env::var("https_proxy"))
                 .or_else(|_| std::env::var("ALL_PROXY"))
-                .or_else(|_| std::env::var("all_proxy"));
+                .or_else(|_| std::env::var("all_proxy"))
+                .or_else(|_| std::env::var("HTTP_PROXY"))
+                .or_else(|_| std::env::var("http_proxy"));
             if let Ok(proxy_url) = proxy_url {
                 match ureq::Proxy::new(&proxy_url) {
                     Ok(proxy) => builder = builder.proxy(Some(proxy)),
-                    Err(e) => eprintln!("Warning: ignoring unparseable proxy URL: {e}"),
+                    // Never echo the URL or parse error: proxy URLs can
+                    // embed credentials.
+                    Err(_) => eprintln!("Warning: ignoring unparseable proxy URL from environment."),
                 }
             }
             builder.build().into()
@@ -719,21 +754,42 @@ fn save_etag_cache() {
         if t.elapsed() < Duration::from_secs(5) { return; }
         *t = Instant::now();
     }
-    if let Ok(map) = etag_cache().lock() {
+    // Snapshot under the lock, write outside it — disk IO must not block
+    // every other handler waiting on the cache mutex.
+    let snapshot = etag_cache().lock().ok().map(|map| {
         let obj: serde_json::Map<String, Value> = map.iter()
             .map(|(k, e)| (k.clone(), json!({"etag": e.etag, "body": e.body})))
             .collect();
+        Value::Object(obj).to_string()
+    });
+    if let Some(text) = snapshot {
         let dir = data_dir();
         if std::fs::create_dir_all(&dir).is_ok() {
-            let tmp = dir.join(format!("cache.json.tmp-{}", std::process::id()));
-            if std::fs::write(&tmp, Value::Object(obj).to_string()).is_ok() {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&tmp,
-                        std::fs::Permissions::from_mode(0o600));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&dir,
+                    std::fs::Permissions::from_mode(0o700));
+            }
+            // Unique tmp per call: concurrent saves must not interleave.
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tmp = dir.join(format!("cache.json.tmp-{}-{seq}", std::process::id()));
+            // Create 0600 from the start (no world-readable window).
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            use std::io::Write;
+            if let Ok(mut f) = opts.open(&tmp) {
+                if f.write_all(text.as_bytes()).is_ok() {
+                    let _ = std::fs::rename(&tmp, dir.join("cache.json"));
+                } else {
+                    let _ = std::fs::remove_file(&tmp);
                 }
-                let _ = std::fs::rename(&tmp, dir.join("cache.json"));
             }
         }
     }
@@ -745,10 +801,18 @@ thread_local! {
     static FORCE_REVALIDATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Upstream bodies are untrusted size-wise: cap JSON reads well under
+/// ureq's 10 MB default (a starred page / GraphQL batch is far smaller).
+const MAX_JSON_BYTES: u64 = 8 * 1024 * 1024;
+fn read_json_capped(resp: &mut ureq::http::Response<ureq::Body>, limit: u64)
+    -> Result<Value, ureq::Error> {
+    resp.body_mut().with_config().limit(limit).read_json::<Value>()
+}
+
 fn github_error_message(resp: &mut ureq::http::Response<ureq::Body>, code: u16) -> String {
     // Surface GitHub's own message (SSO enforcement, validation, abuse…)
-    // instead of a bare status code.
-    match resp.body_mut().read_json::<Value>() {
+    // instead of a bare status code. Error bodies are tiny; cap hard.
+    match read_json_capped(resp, 64 * 1024) {
         Ok(v) => match v.get("message").and_then(|m| m.as_str()) {
             Some(m) if !m.is_empty() => format!("GitHub: {m} (HTTP {code})"),
             _ => format!("GitHub API error {code}."),
@@ -801,9 +865,7 @@ fn github_get(url: &str, token: Option<&str>, star_json: bool) -> Result<Value, 
     if (200..300).contains(&code) {
         let etag = resp.headers().get("etag")
             .and_then(|v| v.to_str().ok()).map(String::from);
-        let body = resp
-            .body_mut()
-            .read_json::<Value>()
+        let body = read_json_capped(&mut resp, MAX_JSON_BYTES)
             .map_err(|e| (502, format!("GitHub sent something unreadable: {e}")))?;
         if let Some(etag) = etag {
             if let Ok(mut map) = etag_cache().lock() {
@@ -868,11 +930,13 @@ fn github_get_text(url: &str, token: Option<&str>, accept: &str) -> Result<Strin
         .map_err(|e| (502, format!("Could not reach api.github.com: {e}")))?;
     let code = resp.status().as_u16();
     if (200..300).contains(&code) {
-        resp.body_mut()
-            .read_to_string()
+        // Cap at 1 MB: only a 6k excerpt + install-command scan use this,
+        // so a multi-MB README shouldn't be buffered whole. The limit
+        // truncates rather than erroring.
+        resp.body_mut().with_config().limit(1024 * 1024).read_to_string()
             .map_err(|e| (502, format!("GitHub sent something unreadable: {e}")))
     } else {
-        Err((code, format!("GitHub API error {code}.")))
+        Err((code, github_error_message(&mut resp, code)))
     }
 }
 
@@ -1122,7 +1186,7 @@ fn enrich_graphql(names: &[String], token: &str) -> Option<(Vec<Repo>, Vec<Strin
         if resp.status().as_u16() != 200 {
             return None;
         }
-        let body: Value = resp.body_mut().read_json().ok()?;
+        let body: Value = read_json_capped(&mut resp, MAX_JSON_BYTES).ok()?;
         let data = body.get("data")?;
         for i in 0..chunk.len() {
             let Some(r) = data.get(format!("r{i}")).filter(|v| !v.is_null()) else {
@@ -1188,14 +1252,18 @@ fn graphql_not_found(requested: &[String], found: &[String], null_aliases: &[Str
 fn releases(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
     let parsed: Value = serde_json::from_str(body)
         .map_err(|_| (400, "Send JSON like {\"repos\": [\"owner/repo\", ...]}".to_string()))?;
-    let names: Vec<String> = parsed
+    let raw_count = parsed.get("repos").and_then(|v| v.as_array())
+        .map(|a| a.len()).unwrap_or(0);
+    let all_names: Vec<String> = parsed
         .get("repos")
         .and_then(|v| v.as_array())
         .map(|a| a.iter()
             .filter_map(|v| v.as_str().and_then(parse_repo_ref))
-            .take(80)
             .collect())
         .unwrap_or_default();
+    let invalid = raw_count.saturating_sub(all_names.len());
+    let truncated = all_names.len().saturating_sub(80);
+    let names: Vec<String> = all_names.into_iter().take(80).collect();
     let mut out: Vec<Value> = Vec::new();
     for chunk in names.chunks(8) {
         let results: Vec<Value> = std::thread::scope(|scope| {
@@ -1210,7 +1278,12 @@ fn releases(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
                             "published_at": v.get("published_at").and_then(|t| t.as_str()).unwrap_or(""),
                             "url": v.get("html_url").and_then(|t| t.as_str()).unwrap_or(""),
                         }),
-                        Err(_) => json!({"repo": name, "tag": "", "published_at": ""}),
+                        // 404 = no releases yet (normal, silent). Anything
+                        // else is surfaced so the UI can toast once instead
+                        // of the inbox silently going stale.
+                        Err((404, _)) => json!({"repo": name, "tag": "", "published_at": ""}),
+                        Err((code, msg)) => json!({"repo": name, "tag": "",
+                            "published_at": "", "error": msg, "code": code}),
                     }
                 })
             }).collect();
@@ -1218,7 +1291,7 @@ fn releases(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
         });
         out.extend(results);
     }
-    Ok(json!({"releases": out}))
+    Ok(json!({"releases": out, "invalid": invalid, "truncated": truncated}))
 }
 
 /// POST /api/export {"filename": "staryard-catalog.json", "content": "..."}
@@ -1279,7 +1352,7 @@ fn graphql(token: &str, query: &str, variables: Value)
         .send_json(json!({"query": query, "variables": variables}))
         .map_err(|e| format!("Could not reach api.github.com: {e}"))?;
     let code = resp.status().as_u16();
-    let body: Value = resp.body_mut().read_json()
+    let body: Value = read_json_capped(&mut resp, MAX_JSON_BYTES)
         .map_err(|_| "GitHub sent something unreadable.".to_string())?;
     if code != 200 {
         let msg = body.get("message").and_then(|m| m.as_str())
@@ -2407,6 +2480,18 @@ fn mcp_tools() -> Value {
     ])
 }
 
+/// MCP limit arg: absent = 20; present must be a positive integer
+/// (0/negative/fractional/string used to silently become 20 or empty).
+fn mcp_limit(args: &Value) -> Result<usize, String> {
+    match args.get("limit") {
+        None | Some(Value::Null) => Ok(20),
+        Some(v) => v.as_u64()
+            .filter(|&n| n > 0)
+            .map(|n| (n as usize).min(100))
+            .ok_or_else(|| "limit must be a positive integer".to_string()),
+    }
+}
+
 fn mcp_call(name: &str, args: &Value) -> Value {
     let state = load_state();
     let repos = state_repos(&state);
@@ -2415,19 +2500,28 @@ fn mcp_call(name: &str, args: &Value) -> Value {
             let Some(query) = args.get("query").and_then(|v| v.as_str()) else {
                 return json!({"error": "search_stars requires a query string"});
             };
-            let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
-            json!(search_catalog(&state, query, limit.min(100)))
+            if query.trim().is_empty() {
+                return json!({"error": "search_stars requires a non-empty query (try cat:ai or a plain word)"});
+            }
+            let limit = match mcp_limit(args) {
+                Ok(n) => n,
+                Err(e) => return json!({"error": e}),
+            };
+            json!(search_catalog(&state, query, limit))
         }
         "list_categories" => {
             json!(category_counts(&state).into_iter().collect::<HashMap<_, _>>())
         }
         "get_project" => {
-            let name = args.get("full_name").and_then(|v| v.as_str())
-                .unwrap_or("").to_lowercase();
+            let Some(raw) = args.get("full_name").and_then(|v| v.as_str())
+                .filter(|v| !v.trim().is_empty()) else {
+                return json!({"error": "get_project requires full_name like \"owner/repo\""});
+            };
+            let name = raw.trim().to_lowercase();
             match repos.iter().find(|r| r.get("full_name").and_then(|v| v.as_str())
                 .map(|f| f.to_lowercase()) == Some(name.clone())) {
                 Some(r) => repo_summary(&state, r),
-                None => json!({"error": "not in catalog"}),
+                None => json!({"error": format!("{raw} is not in the catalog")}),
             }
         }
         "catalog_stats" => {
@@ -2435,7 +2529,10 @@ fn mcp_call(name: &str, args: &Value) -> Value {
                    "source": state.get("source")})
         }
         "recent_changes" => {
-            let limit = (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize).min(100);
+            let limit = match mcp_limit(args) {
+                Ok(n) => n,
+                Err(e) => return json!({"error": e}),
+            };
             let entries = state.pointer("/inbox/entries")
                 .and_then(|v| v.as_array()).cloned().unwrap_or_default();
             json!(entries.into_iter().take(limit).collect::<Vec<_>>())
@@ -2478,12 +2575,19 @@ fn mcp_serve() -> i32 {
             "tools/list" => Some(json!({"tools": mcp_tools()})),
             "tools/call" => {
                 let name = req.pointer("/params/name").and_then(|v| v.as_str()).unwrap_or("");
+                if name.is_empty() {
+                    let out = json!({"error": "tools/call requires params.name"});
+                    Some(json!({"content": [{"type": "text",
+                        "text": serde_json::to_string_pretty(&out).unwrap_or_default()}],
+                        "isError": true}))
+                } else {
                 let args = req.pointer("/params/arguments").cloned().unwrap_or(json!({}));
                 let out = mcp_call(name, &args);
                 let is_err = out.get("error").is_some();
                 Some(json!({"content": [{"type": "text",
                     "text": serde_json::to_string_pretty(&out).unwrap_or_default()}],
                     "isError": is_err}))
+                }
             }
             _ => {
                 if id.is_some() {
@@ -2745,5 +2849,17 @@ mod tests {
         assert_eq!(
             parse_main_args(&args(&["search", "cat:ai", "-has:note"]), None).unwrap(),
             MainAction::Run(Command::Search { query: "cat:ai -has:note".into() }));
+    }
+
+    #[test]
+    fn mcp_limit_validation() {
+        assert_eq!(mcp_limit(&json!({})).unwrap(), 20);
+        assert_eq!(mcp_limit(&json!({"limit": null})).unwrap(), 20);
+        assert_eq!(mcp_limit(&json!({"limit": 5})).unwrap(), 5);
+        assert_eq!(mcp_limit(&json!({"limit": 500})).unwrap(), 100);
+        for bad in [json!({"limit": 0}), json!({"limit": -1}),
+                    json!({"limit": 1.5}), json!({"limit": "5"})] {
+            assert!(mcp_limit(&bad).is_err(), "{bad}");
+        }
     }
 }
