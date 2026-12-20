@@ -724,8 +724,13 @@ async function syncState(){
     if(res.ok){
       try{ localStorage.setItem("staryard.updated_at", String(updated_at)); }catch(e){}
       $("syncNote").textContent = "Catalog and notes saved to ~/.staryard.";
+    }else if(res.status === 409){
+      $("syncNote").textContent = "A newer copy exists in ~/.staryard — adopting it.";
+      adoptServerState();
+    }else{
+      $("syncNote").textContent = "Couldn't save to ~/.staryard (HTTP " + res.status + ") — browser copy still holds your data.";
     }
-  }catch(e){ /* file:// preview or server down — localStorage still holds it */ }
+  }catch(e){ $("syncNote").textContent = "Couldn't reach the local server — browser copy still holds your data."; }
 }
 async function adoptServerState(){
   let data;
@@ -734,19 +739,21 @@ async function adoptServerState(){
     if(!res.ok) return;
     data = await res.json();
   }catch(e){ return; }
-  if(!data || data.empty) { if(repos.length) scheduleSync(); return; }
+  if(!data || data.error) return;
+  if(data.empty) { if(repos.length) scheduleSync(); return; }
   const localAt = Number(localStorage.getItem("staryard.updated_at") || 0);
   const serverAt = Number(data.updated_at || 0);
   if(repos.length && serverAt <= localAt){ scheduleSync(); return; } // local is newer
   adoptingServerState = true;
+  try{
   repos = (Array.isArray(data.repos) ? data.repos : []).map(normalizeRepo).filter(Boolean);
   source = data.source || "";
   overrides = plainObj(data.overrides);
   personal = normalizePersonal(data.personal);
   if(Array.isArray(data.customCats))
     customCats = data.customCats.filter(c => typeof c === "string" && c && !CATEGORIES.includes(c));
-  if(data.username) $("username").value = data.username;
-  if(data.list) $("repoList").value = data.list;
+  if(data.username && document.activeElement !== $("username")) $("username").value = data.username;
+  if(data.list && document.activeElement !== $("repoList")) $("repoList").value = data.list;
   store("staryard.repos", JSON.stringify(repos));
   store("staryard.source", source);
   store("staryard.overrides", JSON.stringify(overrides));
@@ -764,7 +771,7 @@ async function adoptServerState(){
   if(data.lastLoad) store("staryard.lastLoad", String(data.lastLoad));
   if(data.sourceKind){ sourceKind = data.sourceKind; store("staryard.sourceKind", sourceKind); }
   try{ localStorage.setItem("staryard.updated_at", String(serverAt)); }catch(e){}
-  adoptingServerState = false;
+  }finally{ adoptingServerState = false; }
   $("syncNote").textContent = "Catalog and notes loaded from ~/.staryard.";
   migrateKeys();
   render(); renderCollections(); renderChangesBadge();
@@ -975,7 +982,7 @@ function resetFilters(){
   $("search").value = ""; $("langFilter").value = "";
   $("healthFilter").value = ""; $("statusFilter").value = "";
 }
-async function load(url, opts){
+async function load(url, opts, commit){
   const seq = ++loadSeq;
   const hadError = !!loadError;
   loadError = null;
@@ -991,6 +998,7 @@ async function load(url, opts){
     const data = await res.json();
     if(seq !== loadSeq) return;
     if(!res.ok || data.error) throw new Error(data.error || ("HTTP " + res.status));
+    if(commit) commit();
     const prevRepos = repos, prevSource = source;
     repos = (Array.isArray(data.repos) ? data.repos : []).map(normalizeRepo).filter(Boolean);
     migrateKeys();
@@ -1020,19 +1028,20 @@ async function load(url, opts){
 function loadStars(){
   const user = $("username").value.trim().replace(/^@/,"");
   if(!user) return toast("Enter a GitHub username first.");
-  store("staryard.username", user);
-  sourceKind = "stars"; store("staryard.sourceKind", sourceKind);
   lastLoadAction = loadStars;
-  load("/api/starred?user=" + encodeURIComponent(user) + (window._autoRefresh ? "" : "&refresh=1"), {headers: headers()});
+  load("/api/starred?user=" + encodeURIComponent(user) + (window._autoRefresh ? "" : "&refresh=1"),
+    {headers: headers()},
+    () => { store("staryard.username", user);
+            sourceKind = "stars"; store("staryard.sourceKind", sourceKind); });
 }
 function loadList(list){
   const lines = (list || $("repoList").value).split(/[\n,]+/).map(s => s.trim())
     .filter(s => s && !s.startsWith("#"));
   if(!lines.length) return toast("Paste at least one owner/repo first.");
-  if(!list) store("staryard.list", $("repoList").value);
-  sourceKind = "list"; store("staryard.sourceKind", sourceKind);
   lastLoadAction = () => loadList(list);
-  load("/api/enrich", {method:"POST", headers: headers(), body: JSON.stringify({repos: lines})});
+  load("/api/enrich", {method:"POST", headers: headers(), body: JSON.stringify({repos: lines})},
+    () => { if(!list) store("staryard.list", $("repoList").value);
+            sourceKind = "list"; store("staryard.sourceKind", sourceKind); });
 }
 
 function wireLoadError(){
@@ -1273,12 +1282,14 @@ let drawerRepo = null, drawerReturnFocus = null, drawerReturnKey = null, flushDr
 async function openDrawer(fullName){
   const r = repos.find(x => x.full_name === fullName);
   if(!r) return;
+  if(flushDrawerSave && drawerRepo && drawerRepo !== r) flushDrawerSave();
   drawerRepo = r;
   drawerReturnFocus = document.activeElement;
   drawerReturnKey = drawerReturnFocus && drawerReturnFocus.dataset
     ? drawerReturnFocus.dataset.focusKey : null;
-  const existing = personal[keyOf(r)] || {};
+  const existing = persOf(r);
   personal[keyOf(r)] = {...existing, lastViewedAt: Date.now()};
+  if(r.id && r.full_name !== keyOf(r)) delete personal[r.full_name];
   store("staryard.personal", JSON.stringify(personal));
   const pers = persOf(r), health = healthOf(r);
   const d = $("drawer");
@@ -1321,6 +1332,7 @@ async function openDrawer(fullName){
   $("drawerClose").focus({preventScroll: true});
   let saveTimer = null;
   const save = () => {
+    if(drawerRepo !== r || !$("dNote")) return;
     const entry = {
       status: $("dStatus").value,
       tags: $("dTags").value.split(",").map(s => s.trim()).filter(Boolean),
@@ -1456,7 +1468,7 @@ $("tokenShow").onclick = () => {
   t.type = show ? "text" : "password";
   $("tokenShow").textContent = show ? "Hide" : "Show";
 };
-$("tokenClear").onclick = () => { $("token").value = ""; store("staryard.token", ""); };
+$("tokenClear").onclick = () => { clearTimeout(tokenTimer); $("token").value = ""; store("staryard.token", ""); };
 let searchTimer = null;
 $("search").addEventListener("input", () => {
   window._renderCap = 120;
@@ -1530,18 +1542,24 @@ $("importFile").addEventListener("change", async e => {
     const list = Array.isArray(data) ? data : data.repos;
     if(!Array.isArray(list)) throw new Error("no repos");
     const seen = new Set();
-    repos = list.map(normalizeRepo).filter(Boolean).filter(r => {
+    const incoming = list.map(normalizeRepo).filter(Boolean).filter(r => {
       const k = r.id ? "id:" + r.id : r.full_name.toLowerCase();
       if(seen.has(k)) return false; seen.add(k); return true;
     });
+    if(!incoming.length) throw new Error("empty");
+    if(repos.length && !confirm("Replace your current " + repos.length +
+        " projects" + (data.personal ? " and your notes/statuses" : "") +
+        " with " + incoming.length + " imported projects?"))
+      return;
+    repos = incoming;
     source = (data && data.source) || "imported catalog";
     let keptNote = "";
     if(data.overrides) overrides = plainObj(data.overrides);
     else keptNote = " Existing category fixes were kept.";
     if(data.personal) personal = normalizePersonal(data.personal);
+    else keptNote += " Existing notes were kept.";
     if(Array.isArray(data.customCats))
       customCats = data.customCats.filter(c => typeof c === "string" && c && !CATEGORIES.includes(c));
-    else keptNote += " Existing notes were kept.";
     store("staryard.personal", JSON.stringify(personal));
     store("staryard.repos", JSON.stringify(repos));
     store("staryard.overrides", JSON.stringify(overrides));
@@ -1572,13 +1590,13 @@ $("newCatBtn").onclick = () => {
 };
 function addCategory(){
   const name = $("newCatName").value.trim().slice(0, 32);
-  if(!name) return;
+  if(!name) return toast("Type a category name first.");
   if(allCats().some(c => c.toLowerCase() === name.toLowerCase()))
     return toast('"' + name + '" already exists.');
   customCats.push(name);
   store("staryard.customCats", JSON.stringify(customCats));
   $("newCatName").value = ""; $("newCatRow").hidden = true;
-  activeCat = name; render();
+  activeCat = ""; render();
   toast('Category "' + name + '" created — assign projects with the dropdown on each card.', true);
 }
 $("newCatAdd").onclick = addCategory;
@@ -1608,6 +1626,7 @@ $("oauthBtn").onclick = async () => {
           body: JSON.stringify({device_code: data.device_code})});
         const d = await r.json();
         if(d.status === "ok"){
+          clearTimeout(tokenTimer);
           $("token").value = d.token;
           store("staryard.token", d.token);
           hint.textContent = "Connected — token saved in this browser.";

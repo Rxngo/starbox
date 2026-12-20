@@ -242,8 +242,13 @@ fn github_post_form(url: &str, form: &[(&str, &str)]) -> Result<Value, (u16, Str
         .header("Content-Type", "application/x-www-form-urlencoded")
         .send(body.as_str())
         .map_err(|e| (502, format!("Could not reach github.com: {e}")))?;
-    resp.body_mut().read_json::<Value>()
-        .map_err(|e| (502, format!("GitHub sent something unreadable: {e}")))
+    let code = resp.status().as_u16();
+    let data = resp.body_mut().read_json::<Value>()
+        .map_err(|e| (502, format!("GitHub sent something unreadable (HTTP {code}): {e}")))?;
+    if code >= 500 {
+        return Err((502, format!("GitHub OAuth is having trouble (HTTP {code}). Try again in a moment.")));
+    }
+    Ok(data)
 }
 
 fn url_encode(s: &str) -> String {
@@ -261,10 +266,18 @@ fn oauth_start() -> Result<Value, (u16, String)> {
     if let Some(err) = data.get("error").and_then(|v| v.as_str()) {
         return Err((502, format!("GitHub OAuth error: {err}. Check the client id and that Device flow is enabled on the app.")));
     }
+    let user_code = data.get("user_code").and_then(|v| v.as_str()).unwrap_or("");
+    let device_code = data.get("device_code").and_then(|v| v.as_str()).unwrap_or("");
+    if user_code.is_empty() || device_code.is_empty() {
+        return Err((502, "GitHub didn't return a device code. Check the client id and that Device flow is enabled.".into()));
+    }
+    let verification_uri = data.get("verification_uri").and_then(|v| v.as_str())
+        .filter(|u| u.starts_with("https://github.com/"))
+        .unwrap_or("https://github.com/login/device");
     Ok(json!({
-        "user_code": data.get("user_code").and_then(|v| v.as_str()).unwrap_or(""),
-        "verification_uri": data.get("verification_uri").and_then(|v| v.as_str()).unwrap_or("https://github.com/login/device"),
-        "device_code": data.get("device_code").and_then(|v| v.as_str()).unwrap_or(""),
+        "user_code": user_code,
+        "verification_uri": verification_uri,
+        "device_code": device_code,
         "expires_in": data.get("expires_in").and_then(|v| v.as_u64()).unwrap_or(900),
         "interval": data.get("interval").and_then(|v| v.as_u64()).unwrap_or(5),
     }))
@@ -293,6 +306,7 @@ fn oauth_poll(body: &str) -> Result<Value, (u16, String)> {
             "interval": data.get("interval").and_then(|v| v.as_u64()).unwrap_or(10)})),
         "expired_token" => Ok(json!({"status": "expired"})),
         "access_denied" => Ok(json!({"status": "denied"})),
+        "" => Err((502, "GitHub OAuth returned neither a token nor an error. Try Connect again.".into())),
         other => Err((502, format!("GitHub OAuth error: {other}"))),
     }
 }
@@ -697,13 +711,20 @@ fn save_etag_cache() {
     }
 }
 
+thread_local! {
+    /// When set, github_get revalidates with If-None-Match instead of
+    /// serving the fresh ETag entry (force-refresh).
+    static FORCE_REVALIDATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn github_get(url: &str, token: Option<&str>, star_json: bool) -> Result<Value, (u16, String)> {
     let agent = agent();
     let key = etag_key(url, token);
+    let force = FORCE_REVALIDATE.with(|f| f.get());
     let cached_etag = {
         let map = etag_cache().lock().unwrap_or_else(|e| e.into_inner());
         match map.get(&key) {
-            Some(e) if e.at.elapsed() < CACHE_TTL => return Ok(e.body.clone()),
+            Some(e) if !force && e.at.elapsed() < CACHE_TTL => return Ok(e.body.clone()),
             Some(e) => Some(e.etag.clone()),
             None => None,
         }
@@ -896,6 +917,15 @@ fn detail(repo_ref: &str, token: Option<&str>, cache: &Cache) -> Result<Value, (
         false,
     );
     let release_ok = matches!(&release_result, Ok(_)) || matches!(&release_result, Err((404, _)));
+    if readme.is_empty() && matches!(&release_result, Err((404, _))) {
+        // No README and no releases: verify the repo exists at all before
+        // returning (and caching) an empty success for a bogus name.
+        github_get(&format!("https://api.github.com/repos/{name}"), token, false)?;
+    }
+    let release_error = match &release_result {
+        Err((code, msg)) if *code != 404 => Some(msg.clone()),
+        _ => None,
+    };
     let release = release_result
     .ok()
     .map(|r| {
@@ -913,6 +943,7 @@ fn detail(repo_ref: &str, token: Option<&str>, cache: &Cache) -> Result<Value, (
         "readme_excerpt": excerpt,
         "install_commands": install,
         "release": release,
+        "release_error": release_error,
     });
     if release_ok {
         store(cache, cache_key, out.clone());
@@ -959,6 +990,7 @@ fn starred(user: &str, token: Option<&str>, cache: &Cache, refresh: bool) -> Res
         }
     }
 
+    FORCE_REVALIDATE.with(|f| f.set(refresh));
     let mut repos: Vec<Repo> = Vec::new();
     let mut truncated = false;
     for page in 1..=MAX_STARRED_PAGES {
@@ -1003,6 +1035,7 @@ fn starred(user: &str, token: Option<&str>, cache: &Cache, refresh: bool) -> Res
         }
     }
 
+    FORCE_REVALIDATE.with(|f| f.set(false));
     let out = json!({
         "source": format!("starred by @{user}"),
         "count": repos.len(),
@@ -1147,7 +1180,8 @@ fn export_file(body: &str) -> Result<Value, (u16, String)> {
     let parsed: Value = serde_json::from_str(body)
         .map_err(|_| (400, "Send JSON like {\"filename\": \"x.md\", \"content\": \"...\"}".to_string()))?;
     let filename = parsed.get("filename").and_then(|v| v.as_str()).unwrap_or("");
-    let content = parsed.get("content").and_then(|v| v.as_str()).unwrap_or("");
+    let content = parsed.get("content").and_then(|v| v.as_str())
+        .ok_or((400, "Export needs string content.".to_string()))?;
     // Basename only, safe charset, known extensions.
     let safe = !filename.is_empty() && filename.len() <= 80
         && filename.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
@@ -1156,21 +1190,32 @@ fn export_file(body: &str) -> Result<Value, (u16, String)> {
     if !safe {
         return Err((400, "Invalid export filename.".into()));
     }
-    let home = std::env::var("HOME").map_err(|_| (500, "No HOME directory.".to_string()))?;
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"))
+        .map_err(|_| (500, "No home directory.".to_string()))?;
     let dir = std::path::Path::new(&home).join("Downloads");
     std::fs::create_dir_all(&dir)
         .map_err(|e| (500, format!("Could not create Downloads: {e}")))?;
     // Don't clobber: name (2).ext, name (3).ext, ...
     let (stem, ext) = filename.rsplit_once('.').unwrap();
-    let mut path = dir.join(filename);
-    let mut n = 2;
-    while path.exists() {
-        path = dir.join(format!("{stem} ({n}).{ext}"));
-        n += 1;
+    // create_new: never follow a symlink or clobber an existing file.
+    let mut n = 1;
+    loop {
+        let path = if n == 1 { dir.join(filename) }
+            else { dir.join(format!("{stem} ({n}).{ext}")) };
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut f) => {
+                use std::io::Write;
+                if let Err(e) = f.write_all(content.as_bytes()) {
+                    drop(f);
+                    let _ = std::fs::remove_file(&path);
+                    return Err((500, format!("Could not write export: {e}")));
+                }
+                return Ok(json!({"ok": true, "path": path.display().to_string()}));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => { n += 1; continue; }
+            Err(e) => return Err((500, format!("Could not write export: {e}"))),
+        }
     }
-    std::fs::write(&path, content)
-        .map_err(|e| (500, format!("Could not write export: {e}")))?;
-    Ok(json!({"ok": true, "path": path.display().to_string()}))
 }
 
 fn graphql(token: &str, query: &str, variables: Value) -> Result<Value, String> {
@@ -1257,13 +1302,19 @@ fn lists_sync(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
         "GitHub Lists sync needs a token with `user` scope (classic PAT) or Connect GitHub.".to_string()))?;
     let parsed: Value = serde_json::from_str(body)
         .map_err(|_| (400, "Send JSON like {\"items\": [{\"repo\": \"owner/repo\", \"category\": \"AI & ML\"}]}".to_string()))?;
-    let items: Vec<(String, String)> = parsed.get("items").and_then(|v| v.as_array())
+    let raw_items: Vec<(String, String)> = parsed.get("items").and_then(|v| v.as_array())
         .map(|a| a.iter().filter_map(|it| {
             let repo = it.get("repo").and_then(|v| v.as_str()).and_then(parse_repo_ref)?;
-            let cat = it.get("category").and_then(|v| v.as_str())?.to_string();
+            let cat = it.get("category").and_then(|v| v.as_str())?.trim().to_string();
+            if cat.is_empty() || cat.len() > 60 { return None; }
             Some((repo, cat))
-        }).take(1000).collect())
+        }).collect())
         .unwrap_or_default();
+    let truncated = raw_items.len().saturating_sub(1000);
+    let mut seen_items = HashSet::new();
+    let items: Vec<(String, String)> = raw_items.into_iter()
+        .filter(|(repo, _)| seen_items.insert(repo.to_lowercase()))
+        .take(1000).collect();
     if items.is_empty() {
         return Err((400, "Nothing to sync.".into()));
     }
@@ -1334,7 +1385,7 @@ fn lists_sync(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
         }
         std::thread::sleep(Duration::from_millis(300));
     }
-    Ok(json!({"synced": synced, "created_lists": created, "errors": errors}))
+    Ok(json!({"synced": synced, "created_lists": created, "errors": errors, "truncated": truncated}))
 }
 
 /// POST /api/enrich {"repos": ["owner/repo", "https://github.com/owner/repo", ...]}
@@ -2306,7 +2357,16 @@ fn mcp_serve() -> i32 {
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() { continue; }
-        let Ok(req) = serde_json::from_str::<Value>(&line) else { continue };
+        let req = match serde_json::from_str::<Value>(&line) {
+            Ok(v) if v.is_object() => v,
+            _ => {
+                let resp = json!({"jsonrpc": "2.0", "id": null,
+                    "error": {"code": -32700, "message": "parse error"}});
+                if writeln!(stdout, "{resp}").is_err() { return 0; }
+                let _ = stdout.flush();
+                continue;
+            }
+        };
         let id = req.get("id").cloned();
         let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
         let mut rpc_error: Option<Value> = None;
