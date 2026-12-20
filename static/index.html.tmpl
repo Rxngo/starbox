@@ -930,7 +930,7 @@ function loadStars(){
   if(!user) return toast("Enter a GitHub username first.");
   store("staryard.username", user);
   sourceKind = "stars"; store("staryard.sourceKind", sourceKind);
-  load("/api/starred?user=" + encodeURIComponent(user), {headers: headers()});
+  load("/api/starred?user=" + encodeURIComponent(user) + (window._autoRefresh ? "" : "&refresh=1"), {headers: headers()});
 }
 function loadList(list){
   const lines = (list || $("repoList").value).split(/[\n,]+/).map(s => s.trim())
@@ -1951,7 +1951,7 @@ adoptServerState().then(() => {
   // quietly in the background so Changes/health are never stale.
   const last = Number(localStorage.getItem("staryard.lastLoad") || 0);
   const user = $("username").value.trim();
-  if(repos.length && user && sourceKind === "stars" && last && Date.now() - last > 864e5) loadStars();
+  if(repos.length && user && sourceKind === "stars" && last && Date.now() - last > 864e5){ window._autoRefresh = true; loadStars(); window._autoRefresh = false; }
 });
 </script>
 </body>

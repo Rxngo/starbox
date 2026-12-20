@@ -396,7 +396,8 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
         }
         (Method::Get, "/api/starred") => {
             let user = query_param(&query, "user").unwrap_or_default();
-            starred(&user, token.as_deref(), &cache).map(json_response)
+            let refresh = query_param(&query, "refresh").as_deref() == Some("1");
+            starred(&user, token.as_deref(), &cache, refresh).map(json_response)
         }
         (Method::Get, "/api/detail") => {
             let repo = query_param(&query, "repo").unwrap_or_default();
@@ -782,7 +783,7 @@ fn store(cache: &Cache, key: String, value: Value) {
 }
 
 /// GET /api/starred?user=NAME — every repo that user has starred, enriched.
-fn starred(user: &str, token: Option<&str>, cache: &Cache) -> Result<Value, (u16, String)> {
+fn starred(user: &str, token: Option<&str>, cache: &Cache, refresh: bool) -> Result<Value, (u16, String)> {
     let user = user.trim().trim_start_matches('@');
     if user.is_empty() || user.len() > 39 || user.starts_with('-') || user.ends_with('-')
         || !user.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
@@ -790,8 +791,10 @@ fn starred(user: &str, token: Option<&str>, cache: &Cache) -> Result<Value, (u16
         return Err((400, "Enter a valid GitHub username.".into()));
     }
     let cache_key = etag_key(&format!("starred:{}", user.to_lowercase()), token);
-    if let Some(v) = cached(cache, &cache_key) {
-        return Ok(v);
+    if !refresh {
+        if let Some(v) = cached(cache, &cache_key) {
+            return Ok(v);
+        }
     }
 
     let mut repos: Vec<Repo> = Vec::new();
@@ -1245,7 +1248,10 @@ fn enrich(body: &str, token: Option<&str>, cache: &Cache) -> Result<Value, (u16,
             match r {
                 Ok(repo) => repos.push(repo),
                 Err((code, e)) => {
-                    if code == 403 || code == 429 {
+                    if (code == 403 || code == 429)
+                        && e.get("error").and_then(|m| m.as_str())
+                            .map(|m| m.contains("rate limit")).unwrap_or(false)
+                    {
                         rate_limited = true;
                     }
                     if errors.len() < 50 {

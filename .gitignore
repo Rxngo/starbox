@@ -2,3 +2,4 @@
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
 desktop/src-tauri/icons/icon.png
+dist/

@@ -9,16 +9,28 @@ if ! command -v cargo >/dev/null; then
   echo "Rust isn't installed. Get it from https://rustup.rs then re-run." >&2
   exit 1
 fi
-if ! cargo tauri --version >/dev/null 2>&1; then
-  echo "Installing the Tauri CLI (one time)…"
-  cargo install tauri-cli --version "^2" --locked
+if [ "$(uname)" = "Darwin" ] && ! xcode-select -p >/dev/null 2>&1; then
+  echo "Xcode Command Line Tools aren't installed. Run: xcode-select --install" >&2
+  exit 1
 fi
+if ! command -v python3 >/dev/null; then
+  echo "python3 is required to generate the app icon." >&2
+  exit 1
+fi
+tauri_ver="$(cargo tauri --version 2>/dev/null || true)"
+case "$tauri_ver" in
+  *" 2."*) ;;
+  *)
+    echo "Installing the Tauri CLI v2 (one time, takes a few minutes)…"
+    cargo install tauri-cli --version "^2" --locked
+    ;;
+esac
 
 
 # App icon is generated (the repo sync is text-only): amber star on ink.
 python3 - <<'PYEOF'
 import struct, zlib, math, os
-W=512; cx=cy=W/2; R=W*0.36; r=R*0.45; pts=[]
+W=1024; cx=cy=W/2; R=W*0.36; r=R*0.45; pts=[]
 for i in range(10):
     ang=-math.pi/2 + i*math.pi/5; rad=R if i%2==0 else r
     pts.append((cx+rad*math.cos(ang), cy+rad*math.sin(ang)))
@@ -33,7 +45,7 @@ raw=b""
 for y in range(W):
     raw+=b"\x00"
     for x in range(W):
-        m=64
+        m=128
         corner=(x<m and y<m and (x-m)**2+(y-m)**2>m*m) or (x>W-m and y<m and (x-(W-m))**2+(y-m)**2>m*m) or (x<m and y>W-m and (x-m)**2+(y-(W-m))**2>m*m) or (x>W-m and y>W-m and (x-(W-m))**2+(y-(W-m))**2>m*m)
         raw+=bytes((0,0,0,0)) if corner else bytes((242,194,48,255)) if inside(x,y) else bytes((11,13,20,255))
 def chunk(t,data):
@@ -46,4 +58,6 @@ PYEOF
 cd desktop/src-tauri
 cargo tauri build
 echo
-echo "Done. Look in desktop/src-tauri/target/release/bundle/ for the app."
+echo "Done:"
+echo "  App: $(pwd)/target/release/bundle/macos/StarYard.app"
+echo "  DMG: $(pwd)/target/release/bundle/dmg/"
