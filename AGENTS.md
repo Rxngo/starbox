@@ -76,3 +76,7 @@ overlay and select mode if touched.
 
 Release feed/change inbox, GraphQL batch enrich, GitHub Lists write-back,
 release binaries via GitHub Actions.
+
+## Workflow
+
+Commit locally only when asked. Do not push to GitHub unless explicitly asked.
