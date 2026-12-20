@@ -1122,12 +1122,18 @@ fn starred(user: &str, token: Option<&str>, cache: &Cache, refresh: bool) -> Res
                     "errors": [{"input": format!("page {page}"), "error": e.1}],
                     "repos": repos,
                 });
+                FORCE_REVALIDATE.with(|f| f.set(false));
                 return Ok(out);
             }
-            Err(e) => return Err(e),
+            Err(e) => {
+                FORCE_REVALIDATE.with(|f| f.set(false));
+                return Err(e);
+            }
         };
-        let items = data.as_array().cloned()
-            .ok_or((502, "GitHub sent an unexpected response shape.".to_string()))?;
+        let Some(items) = data.as_array().cloned() else {
+            FORCE_REVALIDATE.with(|f| f.set(false));
+            return Err((502, "GitHub sent an unexpected response shape.".to_string()));
+        };
         if items.is_empty() {
             break;
         }
@@ -1160,34 +1166,98 @@ fn starred(user: &str, token: Option<&str>, cache: &Cache, refresh: bool) -> Res
 }
 
 /// GraphQL batch fetch: ~50 repos per request when a token is present,
-/// vs one REST call each. Returns None on any failure (caller falls back).
-/// The second element is the requested names whose alias came back null —
-/// the only authoritative "not found" signal, since a renamed repo returns
-/// under its new full_name and must not be reported missing.
-fn enrich_graphql(names: &[String], token: &str) -> Option<(Vec<Repo>, Vec<String>)> {
+/// vs one REST call each.
+/// - Done: repos fetched; `not_found` = null aliases (the only authoritative
+///   missing signal — renames resolve under the new full_name); `fill` =
+///   names a failed chunk never reached, for REST to fill individually.
+/// - Fatal: auth/rate-limit — REST would fail the same way hundreds of
+///   times, so fail fast with GitHub's message instead.
+/// - Unavailable: GraphQL unusable before any progress; caller does REST.
+enum GraphqlOutcome {
+    Done { repos: Vec<Repo>, not_found: Vec<String>, fill: Vec<String> },
+    Fatal(u16, String),
+    Unavailable,
+}
+fn enrich_graphql(names: &[String], token: &str) -> GraphqlOutcome {
     let mut out: Vec<Repo> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
-    for chunk in names.chunks(50) {
+    let mut fill: Vec<String> = Vec::new();
+    let started = Instant::now();
+    let chunks: Vec<&[String]> = names.chunks(50).collect();
+    for (ci, chunk) in chunks.iter().enumerate() {
+        let chunk = *chunk;
+        // On a non-fatal chunk failure: keep progress, REST-fill the rest.
+        macro_rules! chunk_failed {
+            () => {{
+                if out.is_empty() && missing.is_empty() {
+                    return GraphqlOutcome::Unavailable;
+                }
+                for rest in &chunks[ci..] {
+                    fill.extend(rest.iter().cloned());
+                }
+                return GraphqlOutcome::Done { repos: out, not_found: missing, fill };
+            }};
+        }
+        if started.elapsed() > Duration::from_secs(120) {
+            chunk_failed!();
+        }
         let mut query = String::from("query {");
         for (i, name) in chunk.iter().enumerate() {
-            let (owner, repo) = name.split_once('/')?;
+            let Some((owner, repo)) = name.split_once('/') else {
+                chunk_failed!();
+            };
             query.push_str(&format!(
                 " r{i}: repository(owner: {owner:?}, name: {repo:?}) {{ databaseId nameWithOwner name description url homepageUrl stargazerCount forkCount isArchived isFork pushedAt createdAt updatedAt openIssues {{ totalCount }} primaryLanguage {{ name }} licenseInfo {{ spdxId }} owner {{ login avatarUrl }} repositoryTopics(first: 20) {{ nodes {{ topic {{ name }} }} }} }}"
             ));
         }
         query.push('}');
         let agent = agent();
-        let mut resp = agent
+        let mut resp = match agent
             .post("https://api.github.com/graphql")
             .header("User-Agent", concat!("StarYard/", env!("CARGO_PKG_VERSION")))
             .header("Authorization", &format!("Bearer {}", token.trim()))
             .send_json(json!({"query": query}))
-            .ok()?;
-        if resp.status().as_u16() != 200 {
-            return None;
+        {
+            Ok(r) => r,
+            Err(_) => chunk_failed!(),
+        };
+        let code = resp.status().as_u16();
+        if code == 401 {
+            return GraphqlOutcome::Fatal(401,
+                "GitHub rejected that token. Check it, or clear it and go tokenless.".into());
         }
-        let body: Value = read_json_capped(&mut resp, MAX_JSON_BYTES).ok()?;
-        let data = body.get("data")?;
+        if code == 403 || code == 429 {
+            let msg = github_error_message(&mut resp, code);
+            if msg.to_lowercase().contains("rate limit") {
+                return GraphqlOutcome::Fatal(code, msg);
+            }
+            chunk_failed!();
+        }
+        if code != 200 {
+            chunk_failed!();
+        }
+        let body: Value = match read_json_capped(&mut resp, MAX_JSON_BYTES) {
+            Ok(b) => b,
+            Err(_) => chunk_failed!(),
+        };
+        // GraphQL-level auth/rate errors can arrive with HTTP 200.
+        if let Some(errors) = body.get("errors").and_then(|e| e.as_array()) {
+            for e in errors {
+                let kind = e.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                let msg = e.get("message").and_then(|m| m.as_str()).unwrap_or("");
+                if kind == "RATE_LIMITED" || msg.to_lowercase().contains("rate limit") {
+                    return GraphqlOutcome::Fatal(403,
+                        format!("GitHub API rate limit hit. {msg}"));
+                }
+                if msg.contains("Bad credentials") {
+                    return GraphqlOutcome::Fatal(401,
+                        "GitHub rejected that token. Check it, or clear it and go tokenless.".into());
+                }
+            }
+        }
+        let Some(data) = body.get("data").filter(|d| !d.is_null()) else {
+            chunk_failed!();
+        };
         for i in 0..chunk.len() {
             let Some(r) = data.get(format!("r{i}")).filter(|v| !v.is_null()) else {
                 missing.push(chunk[i].clone());
@@ -1227,7 +1297,7 @@ fn enrich_graphql(names: &[String], token: &str) -> Option<(Vec<Repo>, Vec<Strin
             out.push(to_repo(&rest, None));
         }
     }
-    Some((out, missing))
+    GraphqlOutcome::Done { repos: out, not_found: missing, fill }
 }
 
 /// Which requested names to report as not found after a GraphQL enrich.
@@ -1573,36 +1643,36 @@ fn enrich(body: &str, token: Option<&str>, cache: &Cache) -> Result<Value, (u16,
         return Err((400, format!("That's {} repos — the list limit is {MAX_LIST_REPOS} at a time.", names.len())));
     }
 
-    // With a token, GraphQL fetches ~50 repos per request. Fall through to
-    // REST on any failure or partial result.
+    // With a token, GraphQL fetches ~50 repos per request. Auth/rate
+    // failures fail fast (REST would repeat them per-repo); a partial
+    // GraphQL result is kept and only the unreached names go to REST.
+    let mut repos: Vec<Repo> = Vec::new();
+    let mut rest_names: Vec<String> = names.clone();
     if let Some(t) = token {
         if names.len() > 8 {
-            if let Some((repos, missing)) = enrich_graphql(&names, t) {
-                if repos.len() >= names.len() * 9 / 10 {
-                    let found: Vec<String> = repos.iter()
+            match enrich_graphql(&names, t) {
+                GraphqlOutcome::Fatal(code, msg) => return Err((code, msg)),
+                GraphqlOutcome::Done { repos: got, not_found, fill } => {
+                    let found: Vec<String> = got.iter()
                         .map(|r| r.full_name.clone()).collect();
-                    for n in graphql_not_found(&names, &found, &missing) {
+                    for n in graphql_not_found(&names, &found, &not_found) {
                         if errors.len() < 50 {
                             errors.push(json!({"input": n, "error": "Not found on GitHub"}));
                         }
                     }
-                    return Ok(json!({
-                        "source": format!("pasted list ({} repos)", repos.len()),
-                        "count": repos.len(),
-                        "repos": repos,
-                        "errors": errors,
-                    }));
+                    repos = got;
+                    rest_names = fill;
                 }
+                GraphqlOutcome::Unavailable => {}
             }
         }
     }
 
     // Fetch in parallel batches; cache each repo for an hour. Stop early on
     // rate limits (hammering on triggers secondary limits) and cap total time.
-    let mut repos: Vec<Repo> = Vec::new();
     let started = Instant::now();
     let mut stopped: Option<String> = None;
-    for chunk in names.chunks(8) {
+    for chunk in rest_names.chunks(8) {
         if started.elapsed() > Duration::from_secs(120) {
             stopped = Some("Stopped after 2 minutes — showing what finished. Run it again for the rest (finished repos are cached).".into());
             break;
@@ -1630,10 +1700,14 @@ fn enrich(body: &str, token: Option<&str>, cache: &Cache) -> Result<Value, (u16,
             handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err((500, json!({"input": "?", "error": "fetch crashed"}))))).collect()
         });
         let mut rate_limited = false;
+        let mut auth_failed = false;
         for r in results {
             match r {
                 Ok(repo) => repos.push(repo),
                 Err((code, e)) => {
+                    if code == 401 {
+                        auth_failed = true;
+                    }
                     if (code == 403 || code == 429)
                         && e.get("error").and_then(|m| m.as_str())
                             .map(|m| m.contains("rate limit")).unwrap_or(false)
@@ -1646,8 +1720,15 @@ fn enrich(body: &str, token: Option<&str>, cache: &Cache) -> Result<Value, (u16,
                 }
             }
         }
-        if rate_limited {
-            stopped = Some("GitHub rate limit hit mid-list — showing what finished. Add a token or wait for the reset, then run it again (finished repos are cached).".into());
+        if auth_failed && repos.is_empty() {
+            return Err((401, "GitHub rejected that token. Check it, or clear it and go tokenless.".into()));
+        }
+        if rate_limited || auth_failed {
+            stopped = Some(if auth_failed {
+                "GitHub rejected that token mid-list — showing what finished.".into()
+            } else {
+                "GitHub rate limit hit mid-list — showing what finished. Add a token or wait for the reset, then run it again (finished repos are cached).".into()
+            });
             break;
         }
     }
