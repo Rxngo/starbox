@@ -2309,6 +2309,47 @@ fn category_matches(category: &str, query: &str) -> bool {
     })
 }
 
+/// Split a query into tokens, keeping "quoted phrases" (optionally negated
+/// as -"two words") together. Unterminated quote runs to end of query.
+fn query_tokens(query: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    for c in query.chars() {
+        match c {
+            '"' => { in_quotes = !in_quotes; cur.push(c); }
+            c if c.is_whitespace() && !in_quotes => {
+                if !cur.is_empty() { out.push(std::mem::take(&mut cur)); }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() { out.push(cur); }
+    out
+}
+
+/// updated:<90d = pushed within 90 days; updated:>90d = not pushed in
+/// 90+ days. Same for starred:. Bare number = days. Missing date = no match.
+fn date_op_matches(date_str: &str, v: &str) -> bool {
+    let (op, num) = if let Some(x) = v.strip_prefix(">=") { (">=", x) }
+        else if let Some(x) = v.strip_prefix("<=") { ("<=", x) }
+        else if let Some(x) = v.strip_prefix('>') { (">", x) }
+        else if let Some(x) = v.strip_prefix('<') { ("<", x) }
+        else { ("<", v) };
+    let Some(days) = num.strip_suffix('d').unwrap_or(num).parse::<i64>().ok()
+        .filter(|&d| d >= 0) else { return false };
+    let Some(then) = parse_date_days(date_str) else { return false };
+    let now_days = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| (d.as_secs() / 86400) as i64).unwrap_or(0);
+    let age = now_days - then;
+    match op {
+        ">=" => age >= days, "<=" => age <= days,
+        ">" => age > days, "<" => age < days,
+        _ => false,
+    }
+}
+
 fn repo_matches(state: &Value, repo: &Value, query: &str) -> bool {
     let pers = personal_for(state, repo);
     let pers_str = |k: &str| pers.and_then(|p| p.get(k)).and_then(|v| v.as_str()).unwrap_or("");
@@ -2334,11 +2375,18 @@ fn repo_matches(state: &Value, repo: &Value, query: &str) -> bool {
             _ => None,
         }
     };
-    query.to_lowercase().split_whitespace().all(|raw| {
+    query_tokens(&query.to_lowercase()).iter().all(|raw| {
         let (neg, tok) = match raw.strip_prefix('-') {
             Some(rest) if !rest.is_empty() => (true, rest),
-            _ => (false, raw),
+            _ => (false, raw.as_str()),
         };
+        // Quoted phrase: literal haystack match, no operator parsing.
+        if let Some(phrase) = tok.strip_prefix('"') {
+            let phrase = phrase.strip_suffix('"').unwrap_or(phrase);
+            let hit = !phrase.is_empty()
+                && haystack.contains(&phrase.replace(['-', '_'], " "));
+            return if neg { !hit } else { hit };
+        }
         let hit = match tok.split_once(':') {
             Some((k, v)) if !v.is_empty() => match k {
                 "lang" => get("language") == v,
@@ -2352,6 +2400,8 @@ fn repo_matches(state: &Value, repo: &Value, query: &str) -> bool {
                 "health" => health_of(repo) == v,
                 "owner" => get("full_name").split('/').next().unwrap_or("") == v,
                 "license" => get("license") == v,
+                "updated" => date_op_matches(&get("pushed_at"), v),
+                "starred" => date_op_matches(&get("starred_at"), v),
                 "is" => match v {
                     "archived" => repo.get("archived").and_then(|b| b.as_bool()).unwrap_or(false),
                     "fork" => repo.get("fork").and_then(|b| b.as_bool()).unwrap_or(false),
@@ -2539,7 +2589,7 @@ fn cli(cmd: &Command) -> i32 {
 fn mcp_tools() -> Value {
     json!([
         {"name": "search_stars",
-         "description": "Search the user's StarYard catalog of GitHub starred projects. Operators (combine freely, prefix any with - to negate, e.g. -cat:games): lang:rust, cat:ai, cat:dev-tools, topic:llm, owner:torvalds, license:mit, status:want, status:using, status:reference, status:dead, tag:self-host, health:active, health:quiet, health:stale, health:archived, stars:>1000, stars:<=50, is:archived, is:fork, is:self-hosted, has:note, has:tag, has:status, has:license, has:homepage, no:note, no:tag, no:status, no:license, no:homepage. Plain words match name, description, topics, category, language, notes, and tags.",
+         "description": "Search the user's StarYard catalog of GitHub starred projects. Operators (combine freely, prefix any with - to negate, e.g. -cat:games): lang:rust, cat:ai, cat:dev-tools, topic:llm, owner:torvalds, license:mit, status:want, status:using, status:reference, status:dead, tag:self-host, health:active, health:quiet, health:stale, health:archived, stars:>1000, stars:<=50, is:archived, is:fork, is:self-hosted, has:note, has:tag, has:status, has:license, has:homepage, no:note, no:tag, no:status, no:license, no:homepage, updated:<90d (pushed within 90 days), updated:>365d (stale), starred:<30d. Quoted phrases match literally: \"self hosted\". Plain words match name, description, topics, category, language, notes, and tags.",
          "inputSchema": {"type": "object", "properties": {
              "query": {"type": "string"},
              "limit": {"type": "integer", "default": 20}},
@@ -2942,5 +2992,27 @@ mod tests {
                     json!({"limit": 1.5}), json!({"limit": "5"})] {
             assert!(mcp_limit(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn query_tokenizer_and_dates() {
+        assert_eq!(query_tokens("cat:ai \"self hosted\" -\"two words\" lang:rust"),
+                   vec!["cat:ai", "\"self hosted\"", "-\"two words\"", "lang:rust"]);
+        assert_eq!(query_tokens("  a   b "), vec!["a", "b"]);
+        assert_eq!(query_tokens("\"unterminated phrase"), vec!["\"unterminated phrase"]);
+        // Far-future date: age is negative, so within-N matches, older-than doesn't.
+        assert!(date_op_matches("2999-01-01", "<90d"));
+        assert!(!date_op_matches("2999-01-01", ">90d"));
+        assert!(date_op_matches("2000-01-01", ">365d"));
+        assert!(!date_op_matches("2000-01-01", "<365d"));
+        assert!(!date_op_matches("", "<90d"));
+        assert!(!date_op_matches("2999-01-01", "bogus"));
+        assert!(!date_op_matches("2999-01-01", "<-5d"));
+        let state = catalog_state();
+        let repos = state_repos(&state);
+        assert!(repo_matches(&state, &repos[0], "\"kernel\""));
+        assert!(repo_matches(&state, &repos[0], "updated:<90d"));
+        assert!(!repo_matches(&state, &repos[0], "updated:>90d"));
+        assert!(!repo_matches(&state, &repos[0], "starred:<90d")); // no starred_at
     }
 }

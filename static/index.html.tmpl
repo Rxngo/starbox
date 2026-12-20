@@ -1275,7 +1275,7 @@ function render(){
       (statusSel === "none" ? "No Status" : STATUSES[statusSel]));
     const badOp = query.trim().split(/\s+/).map(tok => tok.replace(/^-/, ""))
       .find(tok => /^[a-z]+:/.test(tok) &&
-        !/^(lang|cat|topic|status|tag|health|stars|forks|is|has|no|owner|license):/.test(tok));
+        !/^(lang|cat|topic|status|tag|health|stars|forks|is|has|no|owner|license|updated|starred):/.test(tok));
     $("results").innerHTML = errorBanner +
       '<div class="empty"><p>No projects match ' +
       (activeFilters.length ? esc(activeFilters.join(" · ")) : "those filters") +
@@ -2047,8 +2047,18 @@ function renderCollections(){
     renderCollections();
   });
 }
+function queryTokens(query){
+  const out = []; let cur = "", inQuotes = false;
+  for(const c of query){
+    if(c === '"'){ inQuotes = !inQuotes; cur += c; }
+    else if(/\s/.test(c) && !inQuotes){ if(cur) out.push(cur); cur = ""; }
+    else cur += c;
+  }
+  if(cur) out.push(cur);
+  return out;
+}
 function matchesQuery(r, query){
-  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const tokens = queryTokens(query.trim().toLowerCase());
   const pers = persOf(r);
   return tokens.every(raw => {
     const neg = raw.startsWith("-") && raw.length > 1;
@@ -2058,7 +2068,11 @@ function matchesQuery(r, query){
   });
 }
 function matchToken(r, pers, t){
-    const m = t.match(/^(lang|cat|topic|status|tag|health|stars|is|has|no|owner|license):(.+)$/);
+    if(t.startsWith('"')){
+      const phrase = t.replace(/^"/, "").replace(/"$/, "");
+      return !!phrase && haystack(r).includes(phrase.replace(/[-_]/g, " "));
+    }
+    const m = t.match(/^(lang|cat|topic|status|tag|health|stars|is|has|no|owner|license|updated|starred):(.+)$/);
     if(!m) return haystack(r).includes(t.replace(/[-_]/g, " "));
     const v = m[2];
     switch(m[1]){
@@ -2078,6 +2092,14 @@ function matchToken(r, pers, t){
         const n = Number(sm[2]);
         return sm[1] === ">" ? r.stars > n : sm[1] === "<" ? r.stars < n :
           sm[1] === ">=" ? r.stars >= n : sm[1] === "<=" ? r.stars <= n : r.stars === n;
+      }
+      case "updated": case "starred": {
+        const dm = v.match(/^([<>]=?)?(\d+)d?$/); if(!dm) return false;
+        const when = Date.parse(m[1] === "updated" ? r.pushed_at : r.starred_at);
+        if(!Number.isFinite(when)) return false;
+        const age = (Date.now() - when) / 864e5, n = Number(dm[2]);
+        return dm[1] === ">" ? age > n : dm[1] === ">=" ? age >= n :
+          dm[1] === "<=" ? age <= n : age < n;
       }
       case "owner": return r.owner.toLowerCase() === v;
       case "license": return (r.license || "").toLowerCase() === v;
@@ -2263,6 +2285,9 @@ function openHelp(){
     ["tag:self-host", "Your tag matches"],
     ["health:stale", "Health: active, quiet, stale, or archived"],
     ["stars:>1000", "Star count — also <, >=, <="],
+    ["updated:<90d", "Pushed within 90 days — updated:>365d for stale"],
+    ["starred:<30d", "Starred within 30 days"],
+    ['"self hosted"', "Quoted phrase matches literally"],
     ["is:self-hosted", "Also is:archived and is:fork"],
     ["has:note", "Has a note — also tag, status, license, homepage"],
     ["no:status", "Missing a status — same fields as has:"],
