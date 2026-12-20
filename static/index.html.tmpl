@@ -516,6 +516,31 @@
     .filterbar .spacer{display:none}
     .empty{padding:56px 16px 40px}
   }
+
+  /* ===== v2.8: help sheet, load error, bulk-bar wrap, toast offset ===== */
+  #helpBtn{width:32px;flex:none;padding:0;font-weight:600}
+  body.bulkbar-on .toast{bottom:calc(36px + var(--bulkbar-h,56px))}
+  .loaderror{background:var(--card);border:1px solid rgba(229,72,77,.4);
+    border-radius:12px;padding:14px 16px;margin-bottom:16px;font-size:14px;
+    color:var(--secondary);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .loaderror b{color:var(--text);font-weight:500}
+  .loaderror span{flex:1;min-width:200px}
+  .help-card{width:min(680px,100%)}
+  .help-card h2{font-size:20px;line-height:24px}
+  .help-card h3{font-size:11px;font-weight:600;letter-spacing:.06em;
+    text-transform:uppercase;color:var(--muted);margin:20px 0 4px;line-height:16px}
+  .op-row{display:flex;gap:12px;align-items:center;padding:6px 0;
+    border-bottom:1px solid var(--line)}
+  .op-row:last-child{border-bottom:0}
+  .op-row button{font-family:var(--mono);font-size:13px;flex:none;
+    min-width:168px;justify-content:flex-start}
+  .op-row span{color:var(--secondary);font-size:13px}
+  .triage-card:focus{outline:none}
+  @media(max-width:560px){
+    .bulkbar{left:12px;right:12px;transform:none;max-width:none;
+      flex-wrap:wrap;overflow-x:visible;border-radius:16px;justify-content:center}
+    .op-row button{min-width:0}
+  }
 </style>
 </head>
 <body>
@@ -582,7 +607,8 @@
         <div class="stats" id="stats" aria-live="polite"></div>
       </div>
       <div class="spacer"></div>
-      <label class="sr" for="search">Search projects</label><input type="search" id="search" placeholder="Search" autocomplete="off" spellcheck="false" title="Search projects ( / )">
+      <label class="sr" for="search">Search projects</label><input type="search" id="search" placeholder="Search — try lang:rust cat:ai" autocomplete="off" spellcheck="false" title="Search projects ( / ) — operators like lang: cat: topic: -topic: stars:&gt;1000; press ? for the full list">
+      <button class="btn ghost small" id="helpBtn" aria-label="Search operators and keyboard shortcuts" title="Search operators and shortcuts (?)">?</button>
       <div class="viewtoggle" role="group" aria-label="View">
         <button id="viewGrid" class="on" aria-pressed="true">Grid</button>
         <button id="viewList" aria-pressed="false">List</button>
@@ -633,8 +659,10 @@
 </div>
 
 <div class="bulkbar" id="bulkbar"></div>
+<div class="sr" id="selectLive" aria-live="polite"></div>
 <div class="inbox" id="inbox" role="dialog" aria-modal="true" aria-label="Changes"></div>
 <div class="triage" id="triage" role="dialog" aria-modal="true" aria-label="Triage queue"></div>
+<div class="triage" id="help" role="dialog" aria-modal="true" aria-label="Search operators and keyboard shortcuts"></div>
 <div class="overlay" id="overlay"></div>
 <aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle" aria-hidden="true" inert></aside>
 <div class="toast" id="toast" role="status" aria-live="polite" title="Click to dismiss"></div>
@@ -654,7 +682,7 @@ const SAMPLE = ["ollama/ollama","openai/whisper","dolphin-emu/dolphin","RPCS3/rp
   "syncthing/syncthing","godotengine/godot","facebook/react","microsoft/vscode",
   "postgres/postgres","localsend/localsend","ventoy/Ventoy","KDE/kdeconnect-kde"];
 
-let repos = [], source = "", activeCat = "";
+let repos = [], source = "", activeCat = "", activeCollection = null;
 function readJSON(key, fallback){
   try{
     const v = JSON.parse(localStorage.getItem(key) || "null");
@@ -829,6 +857,7 @@ const isSelfHosted = r => r.topics.some(t => /^(self-hosted|selfhosted|homelab|h
 const HEALTH_LABEL = {active:"Active", quiet:"Quiet", stale:"Stale", archived:"Archived", unknown:"Unknown"};
 
 const esc = s => (s||"").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const mdEsc = t => (t || "").replace(/\s+/g, " ").replace(/([\[\]`])/g, "\\$1");
 const fmt = n => n >= 1e6 ? (n/1e6).toFixed(1).replace(/\.0$/,"") + "M"
   : n >= 1000 ? (n/1000).toFixed(n >= 10000 ? 0 : 1).replace(/\.0$/,"") + "k" : "" + n;
 const catOf = r => overrides[keyOf(r)] || overrides[r.full_name] || r.category;
@@ -842,17 +871,76 @@ function ago(iso){
 }
 function toast(msg, ok=false){
   const t = $("toast"); t.textContent = msg; t.className = "toast" + (ok ? " ok" : "");
+  t.setAttribute("role", ok ? "status" : "alert");
+  t.setAttribute("aria-live", ok ? "polite" : "assertive");
   t.style.display = "block"; clearTimeout(t._h);
   t._h = setTimeout(() => t.style.display = "none", ok ? 3500 : 14000);
   t.onclick = () => t.style.display = "none";
 }
+// ---------- Shared modal helper: focus trap, background inert, scroll
+// lock, initial focus, and return-focus that survives re-renders. ----------
+let activeModal = null;
+function focusablesIn(el){
+  return [...el.querySelectorAll("a[href],button,input,select,textarea,[tabindex]")]
+    .filter(x => !x.disabled && x.getAttribute("tabindex") !== "-1" &&
+      x.getClientRects().length);
+}
+function syncModalChrome(){
+  const locked = !!activeModal || !!drawerRepo;
+  document.body.classList.toggle("locked", locked);
+  document.querySelectorAll(".window,#bulkbar").forEach(el => {
+    if(locked) el.setAttribute("inert", ""); else el.removeAttribute("inert");
+  });
+}
+function openModal(el, label, opts = {}){
+  if(activeModal && activeModal.el !== el)
+    closeModal(activeModal.el, {restore: false});
+  if(!activeModal){
+    const a = document.activeElement;
+    activeModal = {el, returnFocus: a,
+      returnKey: a && a.dataset ? a.dataset.focusKey : null};
+  }
+  el.setAttribute("aria-label", label);
+  el.classList.add("on");
+  syncModalChrome();
+  const target = (opts.focus && el.querySelector(opts.focus)) ||
+    focusablesIn(el)[0] || el.querySelector(".triage-card,.inbox-card");
+  if(target) target.focus({preventScroll: true});
+}
+function closeModal(el, opts = {}){
+  if(!activeModal || activeModal.el !== el){ el.classList.remove("on"); return; }
+  const state = activeModal;
+  activeModal = null;
+  el.classList.remove("on");
+  syncModalChrome();
+  if(opts.restore === false) return;
+  const target = (state.returnKey &&
+      document.querySelector('[data-focus-key="' + CSS.escape(state.returnKey) + '"]')) ||
+    (state.returnFocus && document.contains(state.returnFocus) ? state.returnFocus : null);
+  if(target) target.focus({preventScroll: true});
+}
+document.addEventListener("keydown", e => {
+  if(e.key !== "Tab") return;
+  const box = activeModal ? activeModal.el : (drawerRepo ? $("drawer") : null);
+  if(!box) return;
+  const f = focusablesIn(box);
+  if(!f.length){ e.preventDefault(); return; }
+  const first = f[0], last = f[f.length - 1];
+  if(!f.includes(document.activeElement)){
+    e.preventDefault(); (e.shiftKey ? last : first).focus();
+  } else if(e.shiftKey && document.activeElement === first){
+    e.preventDefault(); last.focus();
+  } else if(!e.shiftKey && document.activeElement === last){
+    e.preventDefault(); first.focus();
+  }
+});
 function headers(){
   const h = {"Content-Type":"application/json"};
   const tok = $("token").value.trim();
   if(tok) h["X-GitHub-Token"] = tok;
   return h;
 }
-let loadSeq = 0;
+let loadSeq = 0, loadError = null, lastLoadAction = null;
 function showDiff(prev, prevSource){
   const bar = $("diffbar");
   bar.innerHTML = "";
@@ -883,11 +971,15 @@ function showDiff(prev, prevSource){
   $("diffClose").onclick = () => bar.innerHTML = "";
 }
 function resetFilters(){
-  activeCat = ""; $("search").value = ""; $("langFilter").value = "";
+  activeCat = ""; activeCollection = null;
+  $("search").value = ""; $("langFilter").value = "";
   $("healthFilter").value = ""; $("statusFilter").value = "";
 }
 async function load(url, opts){
   const seq = ++loadSeq;
+  const hadError = !!loadError;
+  loadError = null;
+  if(hadError && repos.length) render();
   $("results").setAttribute("aria-busy", "true");
   ["loadStars","loadList","loadSample"].forEach(id => $(id).disabled = true);
   if(!repos.length)
@@ -917,7 +1009,7 @@ async function load(url, opts){
     else if(saved) toast("Loaded " + repos.length + " projects from " + source + ".", true);
     render();
   }catch(e){
-    if(seq === loadSeq){ toast(e.message); render(); }
+    if(seq === loadSeq){ loadError = e.message; toast(e.message); render(); }
   }finally{
     if(seq === loadSeq){
       $("results").setAttribute("aria-busy", "false");
@@ -930,6 +1022,7 @@ function loadStars(){
   if(!user) return toast("Enter a GitHub username first.");
   store("staryard.username", user);
   sourceKind = "stars"; store("staryard.sourceKind", sourceKind);
+  lastLoadAction = loadStars;
   load("/api/starred?user=" + encodeURIComponent(user) + (window._autoRefresh ? "" : "&refresh=1"), {headers: headers()});
 }
 function loadList(list){
@@ -938,9 +1031,16 @@ function loadList(list){
   if(!lines.length) return toast("Paste at least one owner/repo first.");
   if(!list) store("staryard.list", $("repoList").value);
   sourceKind = "list"; store("staryard.sourceKind", sourceKind);
+  lastLoadAction = () => loadList(list);
   load("/api/enrich", {method:"POST", headers: headers(), body: JSON.stringify({repos: lines})});
 }
 
+function wireLoadError(){
+  const retry = $("retryLoad");
+  if(retry) retry.onclick = () => { if(lastLoadAction) lastLoadAction(); };
+  const dismiss = $("dismissLoadError");
+  if(dismiss) dismiss.onclick = () => { loadError = null; render(); };
+}
 let viewMode = localStorage.getItem("staryard.view") || "grid";
 function setView(v){
   viewMode = v;
@@ -977,7 +1077,8 @@ function renderRediscover(){
   if(!picks.length){ box.innerHTML = ""; return; }
   box.innerHTML = '<div class="rediscover"><h3>Worth Another Look</h3><div class="strip">' +
     picks.map(([why, r]) =>
-      '<button class="mini" data-open="' + esc(r.full_name) + '">' +
+      '<button class="mini" data-open="' + esc(r.full_name) +
+      '" data-focus-key="rediscover:' + esc(r.full_name) + '">' +
       '<div class="why">' + esc(why) + '</div><div class="name">' + esc(r.name) +
       ' <span class="cat-name">· ' + esc(catOf(r)) + "</span></div>" +
       '<div class="desc2">' + esc(r.description || "") + "</div></button>").join("") +
@@ -1001,6 +1102,12 @@ function render(){
   $("viewTitle").textContent = activeCat || "All Projects";
   const focusKey = document.activeElement && document.activeElement.dataset
     ? document.activeElement.dataset.focusKey : null;
+  const restoreFocus = () => {
+    if(!focusKey) return;
+    const el = document.querySelector(
+      '[data-focus-key="' + CSS.escape(focusKey) + '"]');
+    if(el) el.focus({preventScroll: true});
+  };
   const counts = {};
   customCats.forEach(c => counts[c] = counts[c] || 0);
   repos.forEach(r => counts[catOf(r)] = (counts[catOf(r)] || 0) + 1);
@@ -1017,7 +1124,9 @@ function render(){
     '<span class="' + (c === activeCat ? "lead" : "") +
     '" style="flex:' + (counts[c] || 0) + '" title="' + esc(c) + ": " + (counts[c] || 0) + '"></span>').join("");
   $("sharebar").style.display = repos.length ? "flex" : "none";
-  document.querySelectorAll(".cat").forEach(b => b.onclick = () => { activeCat = b.dataset.cat; render(); });
+  document.querySelectorAll(".cat").forEach(b => b.onclick = () => {
+    activeCat = b.dataset.cat; activeCollection = null; render();
+  });
   document.querySelectorAll("[data-delcat]").forEach(b => b.onclick = () => {
     const name = b.dataset.delcat;
     customCats = customCats.filter(c => c !== name);
@@ -1063,22 +1172,52 @@ function render(){
     : "No catalog loaded yet";
 
   renderRediscover();
+  const errorBanner = loadError
+    ? '<div class="loaderror" role="alert"><span><b>Couldn\'t load projects.</b> ' +
+      esc(loadError) + '</span>' +
+      (lastLoadAction ? '<button class="btn small" id="retryLoad">Retry</button>' : "") +
+      '<button class="btn ghost small" id="dismissLoadError">Dismiss</button></div>'
+    : "";
   if(!repos.length){
+    if(loadError){
+      $("results").innerHTML = '<div class="empty"><div class="glyph">' +
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.9 6.2 6.8.8-5 4.7 1.3 6.7L12 17.6l-6 3.3 1.3-6.7-5-4.7 6.8-.8z"/></svg></div>' +
+        "<h2>Couldn't load projects</h2><p>" + esc(loadError) + "</p>" +
+        (lastLoadAction
+          ? '<p style="margin-top:20px"><button class="btn" id="retryLoad">Retry</button></p>'
+          : "") + "</div>";
+      wireLoadError(); restoreFocus();
+      return;
+    }
     $("results").innerHTML = '<div class="empty"><div class="glyph"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.9 6.2 6.8.8-5 4.7 1.3 6.7L12 17.6l-6 3.3 1.3-6.7-5-4.7 6.8-.8z"/></svg></div>' +
       "<h2>Every star you saved, sorted by what it's for</h2>" +
       "<p>Load your GitHub stars from the sidebar, or paste a list of repos. " +
       "Each project is enriched and filed under AI, Emulation, Dev Tools, and more.</p>" +
-      '<div class="facts"><span>13 categories</span><span>up to 1,000 stars</span><span>runs locally</span></div></div>';
+      '<div class="facts"><span>' + CATEGORIES.length +
+      ' categories</span><span>up to 1,000 stars</span><span>runs locally</span></div></div>';
+    restoreFocus();
     return;
   }
   if(!shown.length){
-    $("results").innerHTML = '<div class="empty"><p>No projects match those filters.</p>' +
-      '<p style="margin-top:16px"><button class="btn ghost" id="clearFilters">Clear Filters</button></p></div>';
+    const activeFilters = [];
+    if(query.trim()) activeFilters.push('search "' + query.trim() + '"');
+    if(activeCat) activeFilters.push("category " + activeCat);
+    if(langSel.value) activeFilters.push("language " + langSel.value);
+    if(healthSel) activeFilters.push("health " + HEALTH_LABEL[healthSel]);
+    if(statusSel) activeFilters.push("status " +
+      (statusSel === "none" ? "No Status" : STATUSES[statusSel]));
+    $("results").innerHTML = errorBanner +
+      '<div class="empty"><p>No projects match ' +
+      (activeFilters.length ? esc(activeFilters.join(" · ")) : "those filters") +
+      '.</p><p style="margin-top:16px">' +
+      '<button class="btn" id="clearFilters">Clear Filters</button></p></div>';
     $("clearFilters").onclick = () => { resetFilters(); render(); };
+    wireLoadError(); restoreFocus();
     return;
   }
   const cap = window._renderCap || 120;
-  $("results").innerHTML = '<div class="grid' + (viewMode === "list" ? " list" : "") + '">' +
+  $("results").innerHTML = errorBanner +
+    '<div class="grid' + (viewMode === "list" ? " list" : "") + '">' +
     shown.slice(0, cap).map(card).join("") + "</div>" +
     (shown.length > cap
       ? '<button class="btn ghost showmore" id="showMore">Show More (' +
@@ -1115,10 +1254,8 @@ function render(){
     if(selecting){ e.stopPropagation(); togglePick(b.dataset.open, e.shiftKey); }
     else openDrawer(b.dataset.open);
   });
-  if(focusKey){
-    const el = document.querySelector('[data-focus-key="' + CSS.escape(focusKey) + '"]');
-    if(el) el.focus({preventScroll: true});
-  }
+  wireLoadError();
+  restoreFocus();
 }
 
 function personalBlock(r){
@@ -1132,12 +1269,14 @@ function personalBlock(r){
   "</div>";
 }
 
-let drawerRepo = null, drawerReturnFocus = null, flushDrawerSave = null;
+let drawerRepo = null, drawerReturnFocus = null, drawerReturnKey = null, flushDrawerSave = null;
 async function openDrawer(fullName){
   const r = repos.find(x => x.full_name === fullName);
   if(!r) return;
   drawerRepo = r;
   drawerReturnFocus = document.activeElement;
+  drawerReturnKey = drawerReturnFocus && drawerReturnFocus.dataset
+    ? drawerReturnFocus.dataset.focusKey : null;
   const existing = personal[keyOf(r)] || {};
   personal[keyOf(r)] = {...existing, lastViewedAt: Date.now()};
   store("staryard.personal", JSON.stringify(personal));
@@ -1177,7 +1316,7 @@ async function openDrawer(fullName){
     if(!repos.includes(r)) closeDrawer(); };
   d.classList.add("on"); d.setAttribute("aria-hidden", "false"); d.removeAttribute("inert");
   $("overlay").classList.add("on");
-  document.body.classList.add("locked");
+  syncModalChrome();
   $("drawerClose").onclick = closeDrawer;
   $("drawerClose").focus({preventScroll: true});
   let saveTimer = null;
@@ -1207,11 +1346,13 @@ async function openDrawer(fullName){
     if(!res.ok || data.error) throw new Error(data.error || ("HTTP " + res.status));
     if(drawerRepo !== r) return;
     const cmds = ["git clone " + data.clone_url].concat(data.install_commands || []);
+    const releaseUrl = data.release ? safeUrl(data.release.url) : "";
     $("drawerDetail").innerHTML =
       (data.release && data.release.tag
         ? "<h4>Latest release</h4><div class=\"release\"><b>" + esc(data.release.tag) + "</b> · " +
-          ago(data.release.published_at) + ' · <a href="' + esc(data.release.url) +
-          '" target="_blank" rel="noopener">release notes</a></div>'
+          ago(data.release.published_at) +
+          (releaseUrl ? ' · <a href="' + esc(releaseUrl) +
+            '" target="_blank" rel="noopener">release notes</a>' : "") + "</div>" 
         : "") +
       "<h4>Get it</h4>" + cmds.map(c =>
         '<div class="cmd"><code title="' + esc(c) + '">' + esc(c) + '</code><button class="btn ghost small" data-copy="' +
@@ -1240,7 +1381,6 @@ async function openDrawer(fullName){
 }
 function closeDrawer(){
   if(flushDrawerSave) flushDrawerSave();
-  render();
   flushDrawerSave = null;
   drawerRepo = null;
   const d = $("drawer");
@@ -1248,20 +1388,15 @@ function closeDrawer(){
   d.setAttribute("aria-hidden", "true");
   d.setAttribute("inert", "");
   $("overlay").classList.remove("on");
-  document.body.classList.remove("locked");
-  if(drawerReturnFocus && document.contains(drawerReturnFocus))
-    drawerReturnFocus.focus({preventScroll: true});
+  render();
+  syncModalChrome();
+  const target = (drawerReturnKey &&
+      document.querySelector('[data-focus-key="' + CSS.escape(drawerReturnKey) + '"]')) ||
+    (drawerReturnFocus && document.contains(drawerReturnFocus) ? drawerReturnFocus : null);
+  if(target) target.focus({preventScroll: true});
   drawerReturnFocus = null;
+  drawerReturnKey = null;
 }
-document.addEventListener("keydown", e => {
-  if(e.key !== "Tab" || !drawerRepo) return;
-  const focusables = [...$("drawer").querySelectorAll("a[href],button,input,select,textarea,[tabindex]")]
-    .filter(el => !el.disabled && el.offsetParent !== null);
-  if(!focusables.length) return;
-  const first = focusables[0], last = focusables[focusables.length - 1];
-  if(e.shiftKey && document.activeElement === first){ e.preventDefault(); last.focus(); }
-  else if(!e.shiftKey && document.activeElement === last){ e.preventDefault(); first.focus(); }
-});
 window.addEventListener("beforeunload", () => { if(flushDrawerSave) flushDrawerSave(); });
 
 function card(r){
@@ -1276,7 +1411,8 @@ function card(r){
       (r.avatar_url ? '<img src="' + esc(r.avatar_url + (r.avatar_url.includes("?") ? "&" : "?") + "s=96") + '" alt="" loading="lazy" onerror="this.remove()">' : "") +
       "</div>" +
       '<div><button class="name" data-open="' + esc(r.full_name) + '" data-focus-key="open:' + esc(r.full_name) +
-      '" title="Open details, notes, README">' + esc(r.name) + '</button><div class="owner">' + esc(r.owner) + "</div></div>" +
+      '"' + (selecting ? ' aria-pressed="' + selected.has(r.full_name) + '"' : "") +
+      ' title="Open details, notes, README">' + esc(r.name) + '</button><div class="owner">' + esc(r.owner) + "</div></div>" +
       '<span class="badge catlabel">' + esc(cat) + "</span></div>" +
     '<div class="desc">' + esc(r.description || "No description on GitHub.") + "</div>" +
     (r.topics.length ? '<div class="topics">' + r.topics.slice(0,4).map(t =>
@@ -1324,15 +1460,21 @@ $("tokenClear").onclick = () => { $("token").value = ""; store("staryard.token",
 let searchTimer = null;
 $("search").addEventListener("input", () => {
   window._renderCap = 120;
+  if(activeCollection && $("search").value !== activeCollection)
+    activeCollection = null;
   clearTimeout(searchTimer); searchTimer = setTimeout(render, 100);
 });
-["sort","langFilter","healthFilter","statusFilter"].forEach(id => $(id).addEventListener("input", render));
+$("sort").addEventListener("input", render);
+["langFilter","healthFilter","statusFilter"].forEach(id =>
+  $(id).addEventListener("input", () => { activeCollection = null; render(); }));
 $("overlay").onclick = closeDrawer;
 document.addEventListener("keydown", e => {
   if(e.key !== "Escape") return;
-  if($("triage").classList.contains("on")) return; // triage handler owns it
-  if($("inbox").classList.contains("on")) closeInbox();
+  if($("help").classList.contains("on")) closeHelp();
+  else if($("triage").classList.contains("on")) return; // triage handler owns it
+  else if($("inbox").classList.contains("on")) closeInbox();
   else if(drawerRepo) closeDrawer();
+  else if(selecting) setSelecting(false);
 });
 // Exports go through the local server into ~/Downloads (blob downloads
 // no-op in the desktop WKWebView); browser fallback if the server is absent.
@@ -1361,7 +1503,6 @@ $("mdBtn").onclick = () => {
     lines.push("## " + cat, "");
     for(const r of inCat){
       const pers = persOf(r);
-      const mdEsc = t => (t || "").replace(/\s+/g, " ").replace(/([\[\]`])/g, "\\$1");
       let line = "- [" + mdEsc(r.name) + "](" + r.html_url + ") — " + mdEsc(r.description);
       if(pers.status && STATUSES[pers.status]) line += " _(" + STATUSES[pers.status] + ")_";
       if((pers.tags || []).length) line += " `" + pers.tags.map(t => t.replace(/`/g, "")).join("` `") + "`";
@@ -1450,8 +1591,11 @@ $("oauthBtn").onclick = async () => {
     const res = await fetch("/api/oauth/start", {method: "POST"});
     const data = await res.json();
     if(!res.ok || data.error) throw new Error(data.error || ("HTTP " + res.status));
-    hint.innerHTML = 'Enter this code at <a href="' + esc(data.verification_uri) +
-      '" target="_blank" rel="noopener">' + esc(data.verification_uri) + '</a>:<br>' +
+    const verifyUri = safeUrl(data.verification_uri);
+    hint.innerHTML = "Enter this code at " + (verifyUri
+      ? '<a href="' + esc(verifyUri) + '" target="_blank" rel="noopener">' +
+        esc(verifyUri) + "</a>"
+      : esc(data.verification_uri || "GitHub")) + ":<br>" +
       '<span class="oauthcode">' + esc(data.user_code) + "</span><br>Waiting for approval…";
     const deadline = Date.now() + (data.expires_in || 900) * 1000;
     let interval = Math.max(5, data.interval || 5);
@@ -1481,7 +1625,7 @@ $("oauthBtn").onclick = async () => {
 };
 
 // ---------- Bulk actions ----------
-let selecting = false, selected = new Set(), lastPicked = null;
+let selecting = false, selected = new Set(), lastPicked = null, selectLiveTimer = null;
 function setSelecting(on){
   selecting = on;
   document.body.classList.toggle("selecting", on);
@@ -1500,22 +1644,42 @@ function togglePick(fullName, shift){
   lastPicked = fullName;
   renderBulkbar(); render();
 }
+function announceSelected(){
+  clearTimeout(selectLiveTimer);
+  selectLiveTimer = setTimeout(() => {
+    $("selectLive").textContent = selecting ? selected.size + " selected" : "";
+  }, 250);
+}
 function renderBulkbar(){
   const bar = $("bulkbar");
-  if(!selecting || !selected.size){ bar.className = "bulkbar"; bar.innerHTML = ""; return; }
+  announceSelected();
+  if(!selecting){
+    bar.className = "bulkbar"; bar.innerHTML = "";
+    document.body.classList.remove("bulkbar-on");
+    return;
+  }
   bar.className = "bulkbar on";
+  document.body.classList.add("bulkbar-on");
+  const none = !selected.size, dis = none ? " disabled" : "";
   bar.innerHTML = '<span class="count">' + selected.size + ' selected</span>' +
-    '<select id="bulkCat" aria-label="Set category"><option value="">Category…</option>' +
+    '<button class="btn ghost small" id="bulkSelectVisible">Select Visible</button>' +
+    '<button class="btn ghost small" id="bulkClear"' + dis + '>Clear</button>' +
+    '<select id="bulkCat" aria-label="Set category"' + dis + '><option value="">Category…</option>' +
       allCats().map(c => "<option>" + esc(c) + "</option>").join("") + "</select>" +
-    '<select id="bulkStatus" aria-label="Set status"><option value="">Status…</option>' +
+    '<select id="bulkStatus" aria-label="Set status"' + dis + '><option value="">Status…</option>' +
       Object.entries(STATUSES).map(([k,v]) => '<option value="' + k + '">' + v + "</option>").join("") + "</select>" +
-    '<input type="text" id="bulkTag" placeholder="Add tag" aria-label="Add tag">' +
-    '<button class="btn ghost small" id="bulkTagBtn">Tag</button>' +
+    '<input type="text" id="bulkTag" placeholder="Add tag" aria-label="Add tag"' + dis + '>' +
+    '<button class="btn ghost small" id="bulkTagBtn"' + dis + '>Tag</button>' +
     (selected.size >= 2 && selected.size <= 4
       ? '<button class="btn ghost small" id="bulkCompare">Compare</button>' : "") +
-    '<button class="btn ghost small" id="bulkMd">Markdown</button>' +
-    '<button class="btn ghost small danger" id="bulkUnstar" title="Unstar on GitHub (needs token)">Unstar</button>' +
-    '<button class="btn ghost small" id="bulkClear">Clear</button>';
+    '<button class="btn ghost small" id="bulkMd"' + dis + '>Markdown</button>' +
+    '<button class="btn ghost small danger" id="bulkUnstar"' + dis +
+      ' title="Unstar on GitHub (needs token)">Unstar</button>';
+  document.documentElement.style.setProperty("--bulkbar-h", bar.offsetHeight + "px");
+  $("bulkSelectVisible").onclick = () => {
+    document.querySelectorAll(".card").forEach(c => selected.add(c.dataset.repo));
+    renderBulkbar(); render();
+  };
   const picked = () => repos.filter(r => selected.has(r.full_name));
   $("bulkCat").onchange = e => {
     if(!e.target.value) return;
@@ -1547,7 +1711,8 @@ function renderBulkbar(){
     render();
   };
   $("bulkMd").onclick = () => {
-    const lines = picked().map(r => "- [" + r.name + "](" + r.html_url + ") — " + (r.description || ""));
+    const lines = picked().map(r =>
+      "- [" + mdEsc(r.name) + "](" + r.html_url + ") — " + mdEsc(r.description));
     downloadFile("staryard-selection.md", lines.join("\n") + "\n", "text/markdown");
   };
   $("bulkClear").onclick = () => { selected.clear(); renderBulkbar(); render(); };
@@ -1556,6 +1721,11 @@ function renderBulkbar(){
   if(cmp) cmp.onclick = () => openCompare(picked());
 }
 $("selectBtn").onclick = () => setSelecting(!selecting);
+window.addEventListener("resize", () => {
+  const bar = $("bulkbar");
+  if(bar.classList.contains("on"))
+    document.documentElement.style.setProperty("--bulkbar-h", bar.offsetHeight + "px");
+});
 
 // ---------- GitHub write-back: unstar + Lists sync ----------
 async function unstarRepos(list){
@@ -1645,7 +1815,7 @@ async function checkReleases(){
     if(changed) store("staryard.inbox", JSON.stringify(inbox));
   }catch(e){ /* offline/file preview — inbox just doesn't update */ }
 }
-function openInbox(){
+function openInbox(opts = {}){
   const box = $("inbox");
   box.classList.add("on");
   const rows = inbox.entries.length
@@ -1664,42 +1834,44 @@ function openInbox(){
   $("inboxReadAll").onclick = () => {
     inbox.entries.forEach(e => e.read = true);
     store("staryard.inbox", JSON.stringify(inbox));
-    renderChangesBadge(); openInbox();
+    renderChangesBadge(); openInbox({focus: "#inboxReadAll"});
   };
   box.querySelectorAll("[data-inbox-repo]").forEach(b => b.onclick = () => {
     closeInbox(); openDrawer(b.dataset.inboxRepo);
   });
   box.onclick = e => { if(e.target === box) closeInbox(); };
-  focusInbox();
+  openModal(box, "Changes", {focus: opts.focus || "#inboxClose"});
 }
-let inboxReturnFocus = null;
-function focusInbox(){
-  inboxReturnFocus = document.activeElement;
-  const c = $("inboxClose"); if(c) c.focus();
-}
-function closeInbox(){
-  $("inbox").classList.remove("on");
-  if(inboxReturnFocus && document.contains(inboxReturnFocus))
-    inboxReturnFocus.focus({preventScroll: true});
-  inboxReturnFocus = null;
-}
-$("changesBtn").onclick = openInbox;
+function closeInbox(opts){ closeModal($("inbox"), opts); }
+$("changesBtn").onclick = () => openInbox();
 renderChangesBadge();
 
 // ---------- Saved collections ----------
 function renderCollections(){
   const box = $("collections");
-  box.innerHTML = collections.map((c, i) =>
-    '<div class="catwrap"><button class="cat" data-collection="' + i + '" title="' + esc(c.query) + '">' +
-    "<span>" + esc(c.name) + '</span><span class="n">' + countMatches(c.query) + "</span></button>" +
-    '<button class="catdel" data-delcollection="' + i + '" aria-label="Delete collection">×</button></div>'
-  ).join("");
+  const unfilteredElsewhere = !activeCat && !$("langFilter").value &&
+    !$("healthFilter").value && !$("statusFilter").value;
+  box.innerHTML = collections.map((c, i) => {
+    const on = unfilteredElsewhere && activeCollection === c.query &&
+      $("search").value === c.query;
+    return '<div class="catwrap"><button class="cat' + (on ? " on" : "") +
+      '" data-collection="' + i + '" data-focus-key="collection:' + i +
+      '" aria-pressed="' + on + '" title="' + esc(c.query) + '">' +
+      '<span class="catname">' + esc(c.name) + '</span><span class="n">' +
+      countMatches(c.query) + "</span></button>" +
+      '<button class="catdel" data-delcollection="' + i +
+      '" aria-label="Delete collection">×</button></div>';
+  }).join("");
   box.querySelectorAll("[data-collection]").forEach(b => b.onclick = () => {
-    $("search").value = collections[Number(b.dataset.collection)].query;
+    const query = collections[Number(b.dataset.collection)].query;
+    resetFilters();
+    $("search").value = query;
+    activeCollection = query;
     window._renderCap = 120; render();
   });
   box.querySelectorAll("[data-delcollection]").forEach(b => b.onclick = () => {
-    collections.splice(Number(b.dataset.delcollection), 1);
+    const gone = collections.splice(Number(b.dataset.delcollection), 1)[0];
+    if(gone && activeCollection === gone.query) activeCollection = null;
     store("staryard.collections", JSON.stringify(collections));
     renderCollections();
   });
@@ -1720,8 +1892,12 @@ function matchToken(r, pers, t){
     const v = m[2];
     switch(m[1]){
       case "lang": return r.language.toLowerCase() === v;
-      case "cat": { const q = v.replace(/[-_]/g, " ");
-        return catOf(r).toLowerCase().split(/[^a-z0-9]+/).some(w => w.startsWith(q)); }
+      case "cat": {
+        const words = catOf(r).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+        const q = v.split(/[-_]+/).filter(Boolean);
+        return q.length > 0 && words.some((_, i) =>
+          q.every((qw, j) => (words[i + j] || "").startsWith(qw)));
+      }
       case "topic": return r.topics.some(x => x.toLowerCase() === v);
       case "status": return pers.status === v;
       case "tag": return (pers.tags || []).some(x => x.toLowerCase() === v);
@@ -1736,9 +1912,14 @@ function matchToken(r, pers, t){
       case "license": return (r.license || "").toLowerCase() === v;
       case "is": return v === "archived" ? r.archived : v === "fork" ? r.fork :
         v === "self-hosted" || v === "selfhosted" ? isSelfHosted(r) : false;
-      case "has": return v === "note" ? !!pers.note : v === "status" ? !!pers.status :
-        v === "tag" ? (pers.tags || []).length > 0 : false;
-      case "no": return v === "status" ? !pers.status : v === "note" ? !pers.note : false;
+      case "has": case "no": {
+        const has = v === "note" ? !!pers.note :
+          v === "status" ? !!pers.status :
+          v === "tag" ? (pers.tags || []).length > 0 :
+          v === "license" ? !!r.license :
+          v === "homepage" ? !!r.homepage : null;
+        return has === null ? false : m[1] === "has" ? has : !has;
+      }
       default: return false;
     }
 }
@@ -1750,6 +1931,9 @@ $("saveCollection").onclick = () => {
   if(!query) return toast("Type a search first, then save it as a collection.");
   const name = query.length > 28 ? query.slice(0, 28) + "…" : query;
   collections.push({name, query});
+  if(!activeCat && !$("langFilter").value && !$("healthFilter").value &&
+     !$("statusFilter").value)
+    activeCollection = query;
   store("staryard.collections", JSON.stringify(collections));
   renderCollections();
   toast("Collection saved.", true);
@@ -1788,7 +1972,7 @@ function openCompare(list){
     }).join("") + "</table></div>";
   $("inboxClose").onclick = closeInbox;
   box.onclick = e => { if(e.target === box) closeInbox(); };
-  focusInbox();
+  openModal(box, "Compare", {focus: "#inboxClose"});
 }
 
 // ---------- Triage mode ----------
@@ -1799,13 +1983,11 @@ function openTriage(){
   if(!triageQueue.length)
     return toast(repos.length ? "Everything has a status. Triage complete." : "Load some projects first.", !!repos.length);
   triageIdx = 0; triageDone = 0;
-  $("triage").classList.add("on");
-  document.body.classList.add("locked");
   renderTriage();
+  openModal($("triage"), "Triage queue", {focus: ".triage-card"});
 }
 function closeTriage(){
-  $("triage").classList.remove("on");
-  document.body.classList.remove("locked");
+  closeModal($("triage"));
   hayCache = new WeakMap();
   render();
   if(triageDone) toast("Triaged " + triageDone + " project" + (triageDone === 1 ? "" : "s") + ".", true);
@@ -1824,16 +2006,16 @@ function renderTriage(){
   const box = $("triage");
   const total = triageQueue.length;
   if(triageIdx >= total){
-    box.innerHTML = '<div class="triage-card"><h2>Queue clear</h2>' +
+    box.innerHTML = '<div class="triage-card" tabindex="-1"><h2>Queue clear</h2>' +
       '<p class="desc-full">You triaged ' + triageDone + " of " + total +
       ' projects. Everything left already had a status.</p>' +
       '<div class="actions"><button class="btn" id="triageClose">Done</button></div></div>';
     $("triageClose").onclick = closeTriage;
-    $("triageClose").focus();
+    refocusTriageCard();
     return;
   }
   const r = triageQueue[triageIdx], health = healthOf(r);
-  box.innerHTML = '<div class="triage-card">' +
+  box.innerHTML = '<div class="triage-card" tabindex="-1">' +
     '<div class="sub mono">' +
       (triageIdx + 1) + " of " + total + " un-triaged · " + esc(catOf(r)) + "</div>" +
     '<div class="progress"><i style="width:' + Math.round(triageIdx / total * 100) + '%"></i></div>' +
@@ -1859,8 +2041,85 @@ function renderTriage(){
   $("triageSkip").onclick = () => { triageIdx++; renderTriage(); };
   $("triageExit").onclick = closeTriage;
   $("triageOpen").onclick = () => { closeTriage(); openDrawer(r.full_name); };
+  refocusTriageCard();
+}
+function refocusTriageCard(){
+  if(activeModal && activeModal.el === $("triage")){
+    const card = $("triage").querySelector(".triage-card");
+    if(card) card.focus({preventScroll: true});
+  }
 }
 $("triageBtn").onclick = openTriage;
+
+// ---------- Search operators / shortcuts sheet ----------
+function insertSearchExample(term){
+  const op = term.match(/^-?([a-z]+):/);
+  let parts = $("search").value.trim().split(/\s+/).filter(Boolean);
+  if(op) parts = parts.filter(part => {
+    const m = part.match(/^-?([a-z]+):/);
+    return !m || m[1] !== op[1];
+  });
+  if(!parts.includes(term)) parts.push(term);
+  $("search").value = parts.join(" ");
+  if(activeCollection && $("search").value !== activeCollection)
+    activeCollection = null;
+  window._renderCap = 120;
+  render();
+}
+function openHelp(){
+  const box = $("help");
+  const ops = [
+    ["lang:rust", "Language is Rust"],
+    ["cat:ai", "Category word prefix — cat:dev-tools matches Dev Tools"],
+    ["topic:self-hosted", "Has this GitHub topic"],
+    ["-topic:ai", "Exclude a topic — the - prefix works on any term"],
+    ["owner:ollama", "Owner matches"],
+    ["license:mit", "License matches"],
+    ["status:want", "Your status: want, using, reference, or dead"],
+    ["tag:self-host", "Your tag matches"],
+    ["health:stale", "Health: active, quiet, stale, or archived"],
+    ["stars:>1000", "Star count — also <, >=, <="],
+    ["is:self-hosted", "Also is:archived and is:fork"],
+    ["has:note", "Has a note — also tag, status, license, homepage"],
+    ["no:status", "Missing a status — same fields as has:"],
+    ["-word", "Exclude a plain word"],
+  ];
+  box.innerHTML = '<div class="triage-card help-card">' +
+    '<div style="display:flex;align-items:center;gap:8px">' +
+    "<h2>Search Operators</h2><span style=\"flex:1\"></span>" +
+    '<button class="btn ghost small" id="helpClose">Close</button></div>' +
+    '<p class="desc-full">Combine terms freely — every term must match. ' +
+    "Click an example to add it to your search.</p>" +
+    "<h3>Operators</h3>" +
+    ops.map(([term, desc]) =>
+      '<div class="op-row"><button class="btn ghost small" data-insert="' +
+      esc(term) + '">' + esc(term) + "</button><span>" + esc(desc) +
+      "</span></div>").join("") +
+    "<h3>Keyboard Shortcuts</h3>" +
+    '<div class="keys" style="margin-top:0;line-height:24px">' +
+    "<b>/</b> search · <b>?</b> this sheet · <b>t</b> triage · " +
+    "<b>esc</b> close / exit select mode<br>" +
+    "<b>⌘/Ctrl+F</b> search · <b>⌘/Ctrl+T</b> triage · " +
+    "<b>⌘/Ctrl+R</b> refresh stars<br>" +
+    "<b>⌘/Ctrl+1</b> grid · <b>⌘/Ctrl+2</b> list · " +
+    "<b>⌘/Ctrl+E</b> export JSON · <b>⇧⌘/Ctrl+E</b> Markdown<br>" +
+    "<b>⇧⌘/Ctrl+S</b> select mode · <b>⇧⌘/Ctrl+I</b> import<br>" +
+    "Triage: <b>1</b>–<b>4</b> status · <b>→</b>/<b>space</b> skip · " +
+    "<b>←</b> back<br>" +
+    "Shift-click cards to select a range. Paste a GitHub URL anywhere " +
+    "to quick-add that repo.</div></div>";
+  $("helpClose").onclick = closeHelp;
+  box.querySelectorAll("[data-insert]").forEach(b => b.onclick = () => {
+    insertSearchExample(b.dataset.insert);
+    closeHelp();
+    $("search").focus();
+  });
+  box.onclick = e => { if(e.target === box) closeHelp(); };
+  openModal(box, "Search operators and keyboard shortcuts",
+    {focus: "#helpClose"});
+}
+function closeHelp(){ closeModal($("help")); }
+$("helpBtn").onclick = openHelp;
 
 // Native menu bar (desktop) + keyboard shortcuts (everywhere).
 function menuAction(action){
@@ -1899,9 +2158,11 @@ document.addEventListener("keydown", e => {
     else if(e.key === "ArrowLeft" && triageIdx > 0){ triageIdx--; renderTriage(); }
     return;
   }
-  if(typing || drawerRepo) return;
-  if(e.key === "t") openTriage();
-  if(e.key === "/"){ e.preventDefault(); $("search").focus(); }
+  if(typing || drawerRepo || activeModal) return;
+  if(e.metaKey || e.ctrlKey || e.altKey) return;
+  if(e.key === "?"){ e.preventDefault(); openHelp(); }
+  else if(e.key === "t") openTriage();
+  else if(e.key === "/"){ e.preventDefault(); $("search").focus(); }
 });
 
 // ---------- Quick-add / merge ----------

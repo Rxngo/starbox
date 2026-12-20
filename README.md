@@ -69,9 +69,12 @@ token in the UI instead.
   went stale since last load.
 - **Worth Another Look** — rediscovery strip: want-to-try untouched, starred
   about a year ago, forgotten gems, recently revived.
-- **Search operators** — `lang:rust cat:ai topic:llm status:want
-  tag:self-host health:active stars:>1000 is:archived has:note no:status`,
-  combinable with plain words. `/` focuses search.
+- **Search operators** — `lang:rust cat:ai cat:dev-tools topic:llm
+  owner:torvalds license:mit status:want status:using tag:self-host
+  health:active stars:>1000 is:archived is:fork is:self-hosted has:note
+  has:tag has:status has:license has:homepage no:note no:tag no:status`,
+  combinable with plain words (which also match your tags); prefix any
+  operator with `-` to negate it (e.g. `-cat:games`). `/` focuses search.
 - **Detail inspector** — README excerpt, latest release, detected install
   commands with copy buttons, your notes/tags/status.
 - **Export** — JSON (full catalog + personal layer, re-importable) and

@@ -74,61 +74,113 @@ fn state_path() -> std::path::PathBuf {
 
 static STATE_LOCK: Mutex<()> = Mutex::new(());
 
+fn parse_state_object(text: &str) -> Option<Value> {
+    match serde_json::from_str::<Value>(text) {
+        Ok(v @ Value::Object(_)) => Some(v),
+        _ => None, // non-object JSON is corrupt state, not a catalog
+    }
+}
+
+fn backup_state_in(dir: &std::path::Path) -> Option<Value> {
+    std::fs::read_to_string(dir.join("state.json.bak"))
+        .ok()
+        .and_then(|t| parse_state_object(&t))
+}
+
+fn quarantine_corrupt_state(dir: &std::path::Path) {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos()).unwrap_or(0);
+    // pid+nanos: two processes (or two corruptions in one second) must not
+    // clobber each other's quarantined copy.
+    let quarantine = dir.join(format!("state.json.corrupt-{}-{nanos}", std::process::id()));
+    let _ = std::fs::rename(dir.join("state.json"), &quarantine);
+    eprintln!("Warning: corrupt state.json moved to {}", quarantine.display());
+}
+
 fn read_state() -> Value {
+    read_state_in(&data_dir())
+}
+
+fn read_state_in(dir: &std::path::Path) -> Value {
     let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    match std::fs::read_to_string(state_path()) {
-        Ok(text) => match serde_json::from_str(&text) {
-            Ok(v) => v,
-            Err(_) => {
+    match std::fs::read_to_string(dir.join("state.json")) {
+        Ok(text) => match parse_state_object(&text) {
+            Some(v) => v,
+            None => {
                 // Quarantine corrupt state instead of silently treating it as
-                // empty (the next sync would overwrite whatever was in there).
-                let ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs()).unwrap_or(0);
-                let quarantine = data_dir().join(format!("state.json.corrupt-{ts}"));
-                let _ = std::fs::rename(state_path(), &quarantine);
-                eprintln!("Warning: corrupt state.json moved to {}", quarantine.display());
-                json!({"empty": true})
+                // empty (the next sync would overwrite whatever was in there),
+                // then recover the last good backup if there is one.
+                quarantine_corrupt_state(dir);
+                match backup_state_in(dir) {
+                    Some(mut v) => {
+                        if let Some(obj) = v.as_object_mut() {
+                            obj.insert("recovered".into(), json!(true));
+                        }
+                        v
+                    }
+                    None => json!({"empty": true}),
+                }
             }
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({"empty": true}),
-        // A read error is not "no state" — say so, or the UI would overwrite.
-        Err(e) => json!({"error": format!("Could not read saved state: {e}")}),
+        // A read error is not "no state" — recover the backup, or say so,
+        // or the UI would overwrite.
+        Err(e) => match backup_state_in(dir) {
+            Some(mut v) => {
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert("recovered".into(), json!(true));
+                }
+                v
+            }
+            None => json!({"error": format!("Could not read saved state: {e}")}),
+        },
     }
 }
 
 fn write_state(body: &str) -> Result<Value, (u16, String)> {
+    write_state_in(body, &data_dir())
+}
+
+fn write_state_in(body: &str, dir: &std::path::Path) -> Result<Value, (u16, String)> {
     let mut parsed: Value = serde_json::from_str(body)
         .map_err(|_| (400, "State must be a JSON object.".to_string()))?;
-    let obj = parsed.as_object_mut()
-        .ok_or((400, "State must be a JSON object.".to_string()))?;
-    obj.remove("token"); // never persist credentials server-side
-    // Stale-tab guard: refuse to overwrite newer state with an older copy.
-    if let Some(incoming) = obj.get("updated_at").and_then(|v| v.as_u64()) {
-        if let Ok(existing) = std::fs::read_to_string(state_path()) {
-            if let Ok(prev) = serde_json::from_str::<Value>(&existing) {
-                if let Some(stored) = prev.get("updated_at").and_then(|v| v.as_u64()) {
-                    if incoming < stored {
-                        return Err((409, "Saved state is newer than this copy; reload to adopt it.".into()));
-                    }
+    let incoming_updated = {
+        let obj = parsed.as_object_mut()
+            .ok_or((400, "State must be a JSON object.".to_string()))?;
+        obj.remove("token"); // never persist credentials server-side
+        obj.entry("schema_version").or_insert(json!(1));
+        obj.get("updated_at").and_then(|v| v.as_u64())
+    };
+    // Stale-tab guard, checked under the lock against a fresh re-read so a
+    // concurrent write can't slip between the check and the rename. A body
+    // with a missing/non-numeric updated_at cannot prove it is newer than a
+    // stored numeric one, so it is treated as stale (409) rather than
+    // allowed to bypass the guard.
+    let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let state_file = dir.join("state.json");
+    if let Ok(existing) = std::fs::read_to_string(&state_file) {
+        if let Some(prev) = parse_state_object(&existing) {
+            if let Some(stored) = prev.get("updated_at").and_then(|v| v.as_u64()) {
+                match incoming_updated {
+                    Some(incoming) if incoming >= stored => {}
+                    _ => return Err((409,
+                        "Saved state is newer than this copy; reload to adopt it.".into())),
                 }
             }
         }
     }
-    obj.entry("schema_version").or_insert(json!(1));
-    let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = data_dir();
-    std::fs::create_dir_all(&dir)
+    std::fs::create_dir_all(dir)
         .map_err(|e| (500, format!("Could not create {}: {e}", dir.display())))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
-    // Keep the previous good copy (only if it still parses — never overwrite
-    // the last good backup with a corrupt file), 0600 like the original.
-    if let Ok(prev) = std::fs::read_to_string(state_path()) {
-        if serde_json::from_str::<Value>(&prev).is_ok() {
+    // Keep the previous good copy (only if it still parses as an object —
+    // never overwrite the last good backup with a corrupt file), 0600.
+    if let Ok(prev) = std::fs::read_to_string(&state_file) {
+        if parse_state_object(&prev).is_some() {
             let bak = dir.join("state.json.bak");
             if std::fs::write(&bak, &prev).is_ok() {
                 #[cfg(unix)]
@@ -139,7 +191,10 @@ fn write_state(body: &str) -> Result<Value, (u16, String)> {
             }
         }
     }
-    let tmp = dir.join(format!("state.json.tmp-{}", std::process::id()));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos()).unwrap_or(0);
+    let tmp = dir.join(format!("state.json.tmp-{}-{nanos}", std::process::id()));
     {
         use std::io::Write;
         let mut opts = std::fs::OpenOptions::new();
@@ -160,11 +215,11 @@ fn write_state(body: &str) -> Result<Value, (u16, String)> {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
     }
-    std::fs::rename(&tmp, state_path())
+    std::fs::rename(&tmp, &state_file)
         .map_err(|e| (500, format!("Could not save state: {e}")))?;
     #[cfg(unix)]
-    if let Ok(d) = std::fs::File::open(&dir) { let _ = d.sync_all(); }
-    Ok(json!({"ok": true, "path": state_path().display().to_string()}))
+    if let Ok(d) = std::fs::File::open(dir) { let _ = d.sync_all(); }
+    Ok(json!({"ok": true, "path": state_file.display().to_string()}))
 }
 
 /// GitHub OAuth device flow (optional). Register a free OAuth app at
@@ -242,43 +297,159 @@ fn oauth_poll(body: &str) -> Result<Value, (u16, String)> {
     }
 }
 
-fn main() {
-    let mut port: u16 = std::env::var("PORT")
-        .ok()
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(7878);
-    let args: Vec<String> = std::env::args().collect();
-    // CLI / MCP subcommands read ~/.staryard/state.json directly.
-    if args.len() > 1 && ["search", "list", "show", "stats", "categories", "changes", "mcp"]
-        .contains(&args[1].as_str())
-    {
-        std::process::exit(cli(&args[1..]));
+const USAGE: &str = "StarYard — your GitHub stars, organized.\n\nUSAGE:\n  staryard [--port 7878]        serve the UI\n  staryard search <query>       search your catalog (operators supported)\n  staryard list [--category X] [--status want] [--limit N]\n  staryard show <owner/repo>    project details + your notes\n  staryard categories|stats|changes\n  staryard mcp                  MCP server over stdio for coding agents\n\nENV:\n  PORT           port to listen on (default 7878)\n  STARYARD_DATA_DIR  where state.json lives (default ~/.staryard)\n  STARYARD_GITHUB_CLIENT_ID  OAuth app client id for Connect GitHub\n  GITHUB_TOKEN   optional token for higher GitHub API rate limits\n                 (or paste one in the UI — it stays in your browser)";
+
+#[derive(Debug, PartialEq)]
+enum Command {
+    Search { query: String },
+    List { category: Option<String>, status: Option<String>, limit: usize },
+    Show { name: String },
+    Categories,
+    Stats,
+    Changes,
+    Mcp,
+}
+
+#[derive(Debug, PartialEq)]
+enum MainAction {
+    Serve { port: u16 },
+    Run(Command),
+    Version,
+    Help,
+}
+
+fn parse_port(value: &str, source: &str) -> Result<u16, String> {
+    match value.trim().parse::<u16>() {
+        Ok(0) | Err(_) => Err(format!("invalid {source} value: {value:?} (expected 1-65535)")),
+        Ok(v) => Ok(v),
     }
-    let mut i = 1;
+}
+
+/// Value for a `--flag value` / `--flag=value` pair at args[i].
+/// Returns (value, next_index).
+fn flag_value(args: &[String], i: usize, flag: &str) -> Result<(String, usize), String> {
+    if let Some(v) = args[i].strip_prefix(&format!("{flag}=")) {
+        if v.is_empty() {
+            return Err(format!("missing value for {flag}"));
+        }
+        return Ok((v.to_string(), i + 1));
+    }
+    match args.get(i + 1) {
+        Some(v) if !v.starts_with("--") => Ok((v.clone(), i + 2)),
+        _ => Err(format!("missing value for {flag}")),
+    }
+}
+
+fn parse_command(args: &[String]) -> Result<Command, String> {
+    let Some(cmd) = args.first().map(|s| s.as_str()) else {
+        return Err("missing command".into());
+    };
+    let rest = &args[1..];
+    match cmd {
+        "search" => {
+            if let Some(bad) = rest.iter().find(|a| a.starts_with("--")) {
+                return Err(format!("unknown flag for search: {bad}"));
+            }
+            let query = rest.join(" ");
+            if query.trim().is_empty() {
+                return Err("search needs a query".into());
+            }
+            Ok(Command::Search { query })
+        }
+        "list" => {
+            let (mut category, mut status, mut limit) = (None, None, 50usize);
+            let mut i = 0;
+            while i < rest.len() {
+                let arg = rest[i].as_str();
+                let flag = arg.split('=').next().unwrap_or(arg);
+                match flag {
+                    "--category" => { let (v, n) = flag_value(rest, i, flag)?; category = Some(v); i = n; }
+                    "--status" => { let (v, n) = flag_value(rest, i, flag)?; status = Some(v); i = n; }
+                    "--limit" => {
+                        let (v, n) = flag_value(rest, i, flag)?;
+                        limit = v.parse::<usize>().ok().filter(|&n| n > 0)
+                            .ok_or_else(|| format!("invalid --limit value: {v:?} (expected a positive number)"))?;
+                        i = n;
+                    }
+                    _ if arg.starts_with('-') => return Err(format!("unknown flag for list: {arg}")),
+                    _ => return Err(format!("unexpected argument for list: {arg}")),
+                }
+            }
+            Ok(Command::List { category, status, limit })
+        }
+        "show" => match rest {
+            [name] if !name.starts_with('-') => Ok(Command::Show { name: name.clone() }),
+            [] => Err("show needs an owner/repo".into()),
+            _ => Err("show takes exactly one owner/repo".into()),
+        },
+        "categories" | "stats" | "changes" | "mcp" => {
+            if let Some(extra) = rest.first() {
+                return Err(format!("{cmd} takes no arguments (got {extra})"));
+            }
+            Ok(match cmd {
+                "categories" => Command::Categories,
+                "stats" => Command::Stats,
+                "changes" => Command::Changes,
+                _ => Command::Mcp,
+            })
+        }
+        other => Err(format!("unknown command: {other}")),
+    }
+}
+
+/// Strict argument parsing: a typo must never silently start the server or
+/// list the whole catalog. Errors exit 2 with usage (see main).
+fn parse_main_args(args: &[String], env_port: Option<&str>) -> Result<MainAction, String> {
+    let mut port: u16 = match env_port {
+        Some(v) if !v.trim().is_empty() => parse_port(v, "PORT")?,
+        _ => 7878,
+    };
+    let Some(first) = args.first() else {
+        return Ok(MainAction::Serve { port });
+    };
+    if ["search", "list", "show", "stats", "categories", "changes", "mcp"]
+        .contains(&first.as_str())
+    {
+        return parse_command(args).map(MainAction::Run);
+    }
+    let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
-            "--port" | "-p" if i + 1 < args.len() => {
-                match args[i + 1].parse() { Ok(v) => port = v, Err(_) => eprintln!("Ignoring invalid --port value: {}", args[i + 1]) }
-                i += 2;
+        let arg = args[i].as_str();
+        let flag = arg.split('=').next().unwrap_or(arg);
+        match flag {
+            "--port" | "-p" => {
+                let (v, n) = flag_value(args, i, flag)?;
+                port = parse_port(&v, "--port")?;
+                i = n;
             }
-            "--version" | "-V" => {
-                println!("staryard {}", env!("CARGO_PKG_VERSION"));
-                return;
-            }
-            "--help" | "-h" => {
-                println!("StarYard — your GitHub stars, organized.\n\nUSAGE:\n  staryard [--port 7878]        serve the UI\n  staryard search <query>       search your catalog (operators supported)\n  staryard list [--category X] [--status want] [--limit N]\n  staryard show <owner/repo>    project details + your notes\n  staryard categories|stats|changes\n  staryard mcp                  MCP server over stdio for coding agents\n\nENV:\n  PORT           port to listen on (default 7878)
-  STARYARD_DATA_DIR  where state.json lives (default ~/.staryard)
-  STARYARD_GITHUB_CLIENT_ID  OAuth app client id for Connect GitHub\n  GITHUB_TOKEN   optional token for higher GitHub API rate limits\n                 (or paste one in the UI — it stays in your browser)");
-                return;
-            }
-            _ => i += 1,
+            "--version" | "-V" if arg == flag => return Ok(MainAction::Version),
+            "--help" | "-h" if arg == flag => return Ok(MainAction::Help),
+            _ if arg.starts_with('-') => return Err(format!("unknown flag: {arg}")),
+            _ => return Err(format!("unknown command: {arg}")),
         }
     }
+    Ok(MainAction::Serve { port })
+}
 
-    if let Err(e) = serve(port) {
-        eprintln!("Could not listen on 127.0.0.1:{port}: {e}");
-        eprintln!("Is another StarYard already running? Try: staryard --port 7879");
-        std::process::exit(1);
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let env_port = std::env::var("PORT").ok();
+    match parse_main_args(&args, env_port.as_deref()) {
+        Ok(MainAction::Serve { port }) => {
+            if let Err(e) = serve(port) {
+                eprintln!("Could not listen on 127.0.0.1:{port}: {e}");
+                eprintln!("Is another StarYard already running? Try: staryard --port 7879");
+                std::process::exit(1);
+            }
+        }
+        // CLI / MCP subcommands read ~/.staryard/state.json directly.
+        Ok(MainAction::Run(cmd)) => std::process::exit(cli(&cmd)),
+        Ok(MainAction::Version) => println!("staryard {}", env!("CARGO_PKG_VERSION")),
+        Ok(MainAction::Help) => println!("{USAGE}"),
+        Err(e) => {
+            eprintln!("error: {e}\n\n{USAGE}");
+            std::process::exit(2);
+        }
     }
 }
 
@@ -359,13 +530,20 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
     // Write endpoints never inherit the env token: a local process that can
     // reach this port must not gain star-write power it doesn't hold.
     let is_write = matches!(path.as_str(), "/api/unstar" | "/api/lists-sync");
-    let token = header_value(&req, "x-github-token")
-        .filter(|t| !t.trim().is_empty())
-        .or_else(|| if is_write { None } else {
-            std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.trim().is_empty())
-        })
-        .map(|t| t.trim().to_string())
-        .filter(|t| t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')));
+    let token = match parse_token_header(header_value(&req, "x-github-token").as_deref()) {
+        Ok(Some(t)) => Some(t),
+        Ok(None) if !is_write => std::env::var("GITHUB_TOKEN").ok()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty()
+                && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))),
+        Ok(None) => None,
+        Err((code, msg)) => {
+            let _ = req.respond(
+                json_response(json!({"error": msg})).with_status_code(StatusCode(code)),
+            );
+            return;
+        }
+    };
 
     let result: Result<Response<std::io::Cursor<Vec<u8>>>, (u16, String)> = match (req.method(), path.as_str()) {
         (Method::Get, "/") | (Method::Get, "/index.html") | (Method::Head, "/") => Ok(html_response(INDEX_HTML)),
@@ -375,24 +553,12 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
             json!({"configured": oauth_client_id().is_some()}))),
         (Method::Post, "/api/oauth/start") => oauth_start().map(json_response),
         (Method::Post, "/api/oauth/poll") => {
-            let mut body = String::new();
-            let _ = req.as_reader().take(10_000).read_to_string(&mut body);
-            oauth_poll(&body).map(json_response)
+            read_json_body(&mut req, 1_000_000, "That request is too large (1 MB max).")
+                .and_then(|body| oauth_poll(&body)).map(json_response)
         }
         (Method::Post, "/api/state") => {
-            let ctype = header_value(&req, "content-type").unwrap_or_default();
-            if !ctype.to_lowercase().starts_with("application/json") {
-                Err((415, "Expected application/json.".into()))
-            } else {
-                let mut body = String::new();
-                match req.as_reader().take(16_000_001).read_to_string(&mut body) {
-                    Ok(_) if body.len() > 16_000_000 => {
-                        Err((413, "State is too large (16 MB max).".into()))
-                    }
-                    Ok(_) => write_state(&body).map(json_response),
-                    Err(_) => Err((400, "Could not read the request body.".into())),
-                }
-            }
+            read_json_body(&mut req, 16_000_000, "State is too large (16 MB max).")
+                .and_then(|body| write_state(&body)).map(json_response)
         }
         (Method::Get, "/api/starred") => {
             let user = query_param(&query, "user").unwrap_or_default();
@@ -404,51 +570,24 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
             detail(&repo, token.as_deref(), &cache).map(json_response)
         }
         (Method::Post, "/api/export") => {
-            let mut body = String::new();
-            match req.as_reader().take(16_000_001).read_to_string(&mut body) {
-                Ok(_) => export_file(&body).map(json_response),
-                Err(_) => Err((400, "Could not read the request body.".into())),
-            }
+            read_json_body(&mut req, 16_000_000, "That export is too large (16 MB max).")
+                .and_then(|body| export_file(&body)).map(json_response)
         }
         (Method::Post, "/api/unstar") | (Method::Post, "/api/lists-sync") => {
-            let ctype = header_value(&req, "content-type").unwrap_or_default();
-            if !ctype.to_lowercase().starts_with("application/json") {
-                Err((415, "Expected application/json.".into()))
-            } else {
-                let mut body = String::new();
-                match req.as_reader().take(1_000_001).read_to_string(&mut body) {
-                    Ok(_) if path == "/api/unstar" => unstar(&body, token.as_deref()).map(json_response),
-                    Ok(_) => lists_sync(&body, token.as_deref()).map(json_response),
-                    Err(_) => Err((400, "Could not read the request body.".into())),
-                }
-            }
+            read_json_body(&mut req, 1_000_000, "That request is too large (1 MB max).")
+                .and_then(|body| if path == "/api/unstar" {
+                    unstar(&body, token.as_deref())
+                } else {
+                    lists_sync(&body, token.as_deref())
+                }).map(json_response)
         }
         (Method::Post, "/api/releases") => {
-            let ctype = header_value(&req, "content-type").unwrap_or_default();
-            if !ctype.to_lowercase().starts_with("application/json") {
-                Err((415, "Expected application/json.".into()))
-            } else {
-                let mut body = String::new();
-                match req.as_reader().take(1_000_001).read_to_string(&mut body) {
-                    Ok(_) => releases(&body, token.as_deref()).map(json_response),
-                    Err(_) => Err((400, "Could not read the request body.".into())),
-                }
-            }
+            read_json_body(&mut req, 1_000_000, "That request is too large (1 MB max).")
+                .and_then(|body| releases(&body, token.as_deref())).map(json_response)
         }
         (Method::Post, "/api/enrich") => {
-            let ctype = header_value(&req, "content-type").unwrap_or_default();
-            if !ctype.to_lowercase().starts_with("application/json") {
-                Err((415, "Expected application/json.".into()))
-            } else {
-                let mut body = String::new();
-                match req.as_reader().take(1_000_001).read_to_string(&mut body) {
-                    Ok(_) if body.len() > 1_000_000 => {
-                        Err((413, "That list is too large (1 MB max).".into()))
-                    }
-                    Ok(_) => enrich(&body, token.as_deref(), &cache).map(json_response),
-                    Err(_) => Err((400, "Could not read the request body.".into())),
-                }
-            }
+            read_json_body(&mut req, 16_000_000, "That list is too large (16 MB max).")
+                .and_then(|body| enrich(&body, token.as_deref(), &cache)).map(json_response)
         }
         (_, "/") | (_, "/index.html") | (_, "/api/health") | (_, "/api/starred")
         | (_, "/api/detail") | (_, "/api/enrich") | (_, "/api/releases") | (_, "/api/unstar") | (_, "/api/lists-sync") | (_, "/api/export") | (_, "/api/state")
@@ -677,17 +816,40 @@ fn detect_install_commands(readme: &str) -> Vec<String> {
         "gem install", "composer require", "winget install", "scoop install",
         "choco install", "nix-env -i", "uv tool install", "deno install",
     ];
+    // The character after the prefix must be a word boundary (whitespace or
+    // end) — "docker runway" and "brew installfoo" are prose, not commands.
+    // Exception: combined short flags, e.g. "nix-env -iA nixpkgs.x" and
+    // "pacman -Syu", where flag letters attach to a -x prefix.
+    let boundary = |prefix: &str, rest: &str| -> bool {
+        if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+            return true;
+        }
+        let flag_prefix = prefix.rsplit(' ').next()
+            .map(|w| w.len() == 2 && w.starts_with('-')).unwrap_or(false);
+        flag_prefix && {
+            let flags: usize = rest.chars().take_while(|c| c.is_ascii_alphabetic()).count();
+            flags > 0 && rest[flags..].chars().next()
+                .map(|c| c.is_whitespace()).unwrap_or(true)
+        }
+    };
     let mut out: Vec<String> = Vec::new();
     for line in readme.lines() {
         let clean = line.trim().trim_start_matches(['$', '>', '#', ' ', '`']);
+        // "sudo apt install x" is the same command with a prefix.
+        let candidate = clean.strip_prefix("sudo ")
+            .map(|r| r.trim_start()).unwrap_or(clean);
         for prefix in PREFIXES {
             // Never surface a command with shell metacharacters — READMEs are
             // untrusted and this ends up behind a Copy button.
             let safe = !clean.contains([';', '&', '|', '$', '`', '>', '<', '(', ')', '{', '}', '\\', '\n']);
-            if safe && clean.starts_with(prefix) && clean.len() < 160 {
-                let cmd = clean.trim_end_matches('`').to_string();
-                if !out.contains(&cmd) {
-                    out.push(cmd);
+            if safe && clean.len() < 160 {
+                if let Some(rest) = candidate.strip_prefix(prefix) {
+                    if boundary(prefix, rest) {
+                        let cmd = clean.trim_end_matches('`').to_string();
+                        if !out.contains(&cmd) {
+                            out.push(cmd);
+                        }
+                    }
                 }
             }
         }
@@ -853,14 +1015,18 @@ fn starred(user: &str, token: Option<&str>, cache: &Cache, refresh: bool) -> Res
 
 /// GraphQL batch fetch: ~50 repos per request when a token is present,
 /// vs one REST call each. Returns None on any failure (caller falls back).
-fn enrich_graphql(names: &[String], token: &str) -> Option<Vec<Repo>> {
+/// The second element is the requested names whose alias came back null —
+/// the only authoritative "not found" signal, since a renamed repo returns
+/// under its new full_name and must not be reported missing.
+fn enrich_graphql(names: &[String], token: &str) -> Option<(Vec<Repo>, Vec<String>)> {
     let mut out: Vec<Repo> = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
     for chunk in names.chunks(50) {
         let mut query = String::from("query {");
         for (i, name) in chunk.iter().enumerate() {
             let (owner, repo) = name.split_once('/')?;
             query.push_str(&format!(
-                " r{i}: repository(owner: {owner:?}, name: {repo:?}) {{ databaseId nameWithOwner name description url homepageUrl stargazerCount forkCount isArchived isFork pushedAt createdAt primaryLanguage {{ name }} licenseInfo {{ spdxId }} owner {{ login avatarUrl }} repositoryTopics(first: 20) {{ nodes {{ topic {{ name }} }} }} }}"
+                " r{i}: repository(owner: {owner:?}, name: {repo:?}) {{ databaseId nameWithOwner name description url homepageUrl stargazerCount forkCount isArchived isFork pushedAt createdAt updatedAt openIssues {{ totalCount }} primaryLanguage {{ name }} licenseInfo {{ spdxId }} owner {{ login avatarUrl }} repositoryTopics(first: 20) {{ nodes {{ topic {{ name }} }} }} }}"
             ));
         }
         query.push('}');
@@ -878,6 +1044,7 @@ fn enrich_graphql(names: &[String], token: &str) -> Option<Vec<Repo>> {
         let data = body.get("data")?;
         for i in 0..chunk.len() {
             let Some(r) = data.get(format!("r{i}")).filter(|v| !v.is_null()) else {
+                missing.push(chunk[i].clone());
                 continue;
             };
             let topics: Vec<String> = r
@@ -897,6 +1064,8 @@ fn enrich_graphql(names: &[String], token: &str) -> Option<Vec<Repo>> {
                 "homepage": r.get("homepageUrl").cloned().unwrap_or(json!("")),
                 "stargazers_count": r.get("stargazerCount").cloned().unwrap_or(json!(0)),
                 "forks_count": r.get("forkCount").cloned().unwrap_or(json!(0)),
+                "open_issues_count": r.pointer("/openIssues/totalCount").cloned().unwrap_or(json!(0)),
+                "updated_at": r.get("updatedAt").cloned().unwrap_or(json!("")),
                 "archived": r.get("isArchived").cloned().unwrap_or(json!(false)),
                 "fork": r.get("isFork").cloned().unwrap_or(json!(false)),
                 "pushed_at": r.get("pushedAt").cloned().unwrap_or(json!("")),
@@ -912,7 +1081,25 @@ fn enrich_graphql(names: &[String], token: &str) -> Option<Vec<Repo>> {
             out.push(to_repo(&rest, None));
         }
     }
-    Some(out)
+    Some((out, missing))
+}
+
+/// Which requested names to report as not found after a GraphQL enrich.
+/// Null aliases are authoritative; a requested name that merely differs
+/// from every returned full_name was renamed/transferred (GraphQL resolves
+/// the old name to the repo under its new one), so it is NOT missing.
+/// `found` is accepted to make that rename case explicit at the call site.
+fn graphql_not_found(requested: &[String], found: &[String], null_aliases: &[String]) -> Vec<String> {
+    let _ = found; // renames explain requested/found mismatches; see above
+    let mut out: Vec<String> = Vec::new();
+    for name in null_aliases {
+        if requested.iter().any(|r| r.eq_ignore_ascii_case(name))
+            && !out.iter().any(|o: &String| o.eq_ignore_ascii_case(name))
+        {
+            out.push(name.clone());
+        }
+    }
+    out
 }
 
 /// POST /api/releases {"repos": ["owner/repo", ...]} — latest release per repo.
@@ -1191,12 +1378,12 @@ fn enrich(body: &str, token: Option<&str>, cache: &Cache) -> Result<Value, (u16,
     // REST on any failure or partial result.
     if let Some(t) = token {
         if names.len() > 8 {
-            if let Some(repos) = enrich_graphql(&names, t) {
+            if let Some((repos, missing)) = enrich_graphql(&names, t) {
                 if repos.len() >= names.len() * 9 / 10 {
-                    let found: HashSet<String> = repos.iter()
-                        .map(|r| r.full_name.to_lowercase()).collect();
-                    for n in &names {
-                        if !found.contains(&n.to_lowercase()) && errors.len() < 50 {
+                    let found: Vec<String> = repos.iter()
+                        .map(|r| r.full_name.clone()).collect();
+                    for n in graphql_not_found(&names, &found, &missing) {
+                        if errors.len() < 50 {
                             errors.push(json!({"input": n, "error": "Not found on GitHub"}));
                         }
                     }
@@ -1606,6 +1793,60 @@ fn header_value(req: &tiny_http::Request, name: &str) -> Option<String> {
         .map(|h| h.value.as_str().to_string())
 }
 
+/// Exact media type check: "application/json" with optional parameters
+/// ("; charset=utf-8"), not lookalikes like "application/json-patch".
+fn is_json_content_type(value: Option<&str>) -> bool {
+    value
+        .map(|v| v.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/json"))
+        .unwrap_or(false)
+}
+
+/// Shared POST body reader: 415 for a non-JSON media type, 413 over the
+/// limit, 400 only when the body itself can't be read (JSON parse errors
+/// stay with each endpoint, also 400). Error shape is {error: ...} via
+/// handle()'s mapping, as before.
+fn read_json_body(
+    req: &mut tiny_http::Request,
+    limit: usize,
+    too_large: &str,
+) -> Result<String, (u16, String)> {
+    if !is_json_content_type(header_value(req, "content-type").as_deref()) {
+        return Err((415, "Expected application/json.".into()));
+    }
+    let mut body = String::new();
+    match req.as_reader().take(limit as u64 + 1).read_to_string(&mut body) {
+        Ok(_) if body.len() > limit => Err((413, too_large.to_string())),
+        Ok(_) => Ok(body),
+        Err(_) => Err((400, "Could not read the request body.".into())),
+    }
+}
+
+/// Token from the x-github-token header. An optional "Bearer " prefix is
+/// stripped (pasting an Authorization value is a common slip). A present
+/// but malformed token is a 400, never silently tokenless — the user would
+/// otherwise debug rate limits instead of their paste. Valid tokens are
+/// visible ASCII with no whitespace, at most 512 chars.
+fn parse_token_header(raw: Option<&str>) -> Result<Option<String>, (u16, String)> {
+    let Some(raw) = raw else { return Ok(None) };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let token = if trimmed.get(..7).map(|p| p.eq_ignore_ascii_case("bearer ")).unwrap_or(false) {
+        trimmed[7..].trim_start()
+    } else {
+        trimmed
+    };
+    let valid = !token.is_empty()
+        && token.len() <= 512
+        && token.bytes().all(|b| (0x21..=0x7e).contains(&b));
+    if valid {
+        Ok(Some(token.to_string()))
+    } else {
+        Err((400, "Token format not recognized. Paste the token itself (no spaces), or clear it to go tokenless.".into()))
+    }
+}
+
 fn query_param(query: &str, key: &str) -> Option<String> {
     query.split('&').find_map(|pair| {
         let (k, v) = pair.split_once('=')?;
@@ -1657,41 +1898,76 @@ fn json_response(value: Value) -> Response<std::io::Cursor<Vec<u8>>> {
 // the dependency list tiny.
 
 fn load_state() -> Value {
-    std::fs::read_to_string(state_path())
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_else(|| json!({"repos": [], "personal": {}, "overrides": {}}))
+    load_state_in(&data_dir())
 }
 
-fn state_repos(state: &Value) -> Vec<Value> {
-    state.get("repos").and_then(|v| v.as_array()).cloned().unwrap_or_default()
+fn load_state_in(dir: &std::path::Path) -> Value {
+    let empty = || json!({"repos": [], "personal": {}, "overrides": {}});
+    match std::fs::read_to_string(dir.join("state.json")) {
+        Ok(text) => match parse_state_object(&text) {
+            Some(v) => v,
+            None => match backup_state_in(dir) {
+                Some(v) => {
+                    eprintln!("Warning: state.json is corrupt; recovered catalog from state.json.bak");
+                    v
+                }
+                None => {
+                    // Never silently empty: the user would think their
+                    // catalog vanished (or worse, sync the empty copy back).
+                    eprintln!("Warning: state.json is corrupt and no readable state.json.bak exists; treating catalog as empty. The corrupt file was left in place.");
+                    empty()
+                }
+            },
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => empty(),
+        Err(e) => match backup_state_in(dir) {
+            Some(v) => {
+                eprintln!("Warning: could not read state.json ({e}); recovered catalog from state.json.bak");
+                v
+            }
+            None => {
+                eprintln!("Warning: could not read state.json ({e}); treating catalog as empty.");
+                empty()
+            }
+        },
+    }
 }
 
-fn personal_for(state: &Value, repo: &Value) -> Value {
-    let personal = state.get("personal").cloned().unwrap_or(json!({}));
+fn state_repos(state: &Value) -> &[Value] {
+    state.get("repos").and_then(|v| v.as_array())
+        .map(|a| a.as_slice()).unwrap_or(&[])
+}
+
+/// Borrowed personal layer for a repo (keyed by stable id, legacy name
+/// fallback) — no map cloning per repo during search.
+fn personal_for<'a>(state: &'a Value, repo: &Value) -> Option<&'a Value> {
+    let personal = state.get("personal")?;
     let id = repo.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
     if id > 0 {
         if let Some(p) = personal.get(id.to_string()) {
-            return p.clone();
+            return Some(p);
         }
     }
     let full = repo.get("full_name").and_then(|v| v.as_str()).unwrap_or("");
-    personal.get(full).cloned().unwrap_or(json!({}))
+    personal.get(full)
 }
 
-fn category_for(state: &Value, repo: &Value) -> String {
-    let overrides = state.get("overrides").cloned().unwrap_or(json!({}));
-    let id = repo.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
-    if id > 0 {
-        if let Some(c) = overrides.get(id.to_string()).and_then(|v| v.as_str()) {
-            return c.to_string();
+/// Borrowed effective category: manual override (id, then legacy name),
+/// else the auto-category stored on the repo.
+fn category_for<'a>(state: &'a Value, repo: &'a Value) -> &'a str {
+    if let Some(overrides) = state.get("overrides") {
+        let id = repo.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+        if id > 0 {
+            if let Some(c) = overrides.get(id.to_string()).and_then(|v| v.as_str()) {
+                return c;
+            }
+        }
+        let full = repo.get("full_name").and_then(|v| v.as_str()).unwrap_or("");
+        if let Some(c) = overrides.get(full).and_then(|v| v.as_str()) {
+            return c;
         }
     }
-    let full = repo.get("full_name").and_then(|v| v.as_str()).unwrap_or("");
-    if let Some(c) = overrides.get(full).and_then(|v| v.as_str()) {
-        return c.to_string();
-    }
-    repo.get("category").and_then(|v| v.as_str()).unwrap_or("Other").to_string()
+    repo.get("category").and_then(|v| v.as_str()).unwrap_or("Other")
 }
 
 fn health_of(repo: &Value) -> &'static str {
@@ -1728,32 +2004,71 @@ fn parse_date_days(s: &str) -> Option<i64> {
     Some(era * 146097 + doe - 719468)
 }
 
+/// Category match with word-sequence prefix semantics: "-"/"_" normalize
+/// to spaces, "&" is dropped, and the query words must match a run of
+/// category words in order, each as a word prefix. So cat:dev-tools and
+/// cat:dev match "Dev Tools", cat:ai and cat:ai-ml match "AI & ML",
+/// cat:media matches "Media & Design", and cat:sign matches nothing
+/// ("sign" is not a prefix of any category word). Also used for the CLI
+/// --category flag, so --category AI matches "AI & ML".
+fn category_matches(category: &str, query: &str) -> bool {
+    let words = |text: &str| -> Vec<String> {
+        text.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(String::from)
+            .collect()
+    };
+    let cat_words = words(category);
+    let query_words = words(query);
+    if query_words.is_empty() || query_words.len() > cat_words.len() {
+        return false;
+    }
+    cat_words.windows(query_words.len()).any(|run| {
+        run.iter().zip(&query_words).all(|(word, q)| word.starts_with(q.as_str()))
+    })
+}
+
 fn repo_matches(state: &Value, repo: &Value, query: &str) -> bool {
     let pers = personal_for(state, repo);
+    let pers_str = |k: &str| pers.and_then(|p| p.get(k)).and_then(|v| v.as_str()).unwrap_or("");
+    let pers_tags: Vec<String> = pers.and_then(|p| p.get("tags")).and_then(|t| t.as_array())
+        .map(|a| a.iter().filter_map(|t| t.as_str().map(|s| s.to_lowercase())).collect())
+        .unwrap_or_default();
     let get = |k: &str| repo.get(k).and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
     let haystack = format!(
-        "{} {} {} {} {} {}",
+        "{} {} {} {} {} {} {}",
         get("full_name"), get("description"),
         repo.get("topics").map(|t| t.to_string()).unwrap_or_default(),
         category_for(state, repo), get("language"),
-        pers.get("note").and_then(|v| v.as_str()).unwrap_or("")
+        pers_str("note"), pers_tags.join(" ")
     ).to_lowercase().replace(['-', '_'], " ");
+    // has:/no: share one presence test; unknown values match nothing.
+    let present = |v: &str| -> Option<bool> {
+        match v {
+            "note" => Some(!pers_str("note").is_empty()),
+            "tag" => Some(!pers_tags.is_empty()),
+            "status" => Some(!pers_str("status").is_empty()),
+            "license" => Some(!get("license").is_empty()),
+            "homepage" => Some(!get("homepage").is_empty()),
+            _ => None,
+        }
+    };
     query.to_lowercase().split_whitespace().all(|raw| {
         let (neg, tok) = match raw.strip_prefix('-') {
             Some(rest) if !rest.is_empty() => (true, rest),
             _ => (false, raw),
         };
-        let hit = {
-        if let Some((k, v)) = tok.split_once(':') {
-            match k {
+        let hit = match tok.split_once(':') {
+            Some((k, v)) if !v.is_empty() => match k {
                 "lang" => get("language") == v,
-                "cat" => category_for(state, repo).to_lowercase().contains(&v.replace(['-', '_'], " ")),
+                "cat" => category_matches(category_for(state, repo), v),
                 "topic" => repo.get("topics").and_then(|t| t.as_array())
-                    .map(|a| a.iter().any(|t| t.as_str() == Some(v))).unwrap_or(false),
-                "status" => pers.get("status").and_then(|s| s.as_str()) == Some(v),
-                "tag" => pers.get("tags").and_then(|t| t.as_array())
-                    .map(|a| a.iter().any(|t| t.as_str().map(|s| s.to_lowercase()) == Some(v.to_string())))
+                    .map(|a| a.iter().any(|t| t.as_str()
+                        .map(|s| s.to_lowercase()) == Some(v.to_string())))
                     .unwrap_or(false),
+                "status" => pers_str("status") == v,
+                "tag" => pers_tags.iter().any(|t| t == v),
                 "health" => health_of(repo) == v,
                 "owner" => get("full_name").split('/').next().unwrap_or("") == v,
                 "license" => get("license") == v,
@@ -1762,8 +2077,10 @@ fn repo_matches(state: &Value, repo: &Value, query: &str) -> bool {
                     "fork" => repo.get("fork").and_then(|b| b.as_bool()).unwrap_or(false),
                     "self-hosted" | "selfhosted" => {
                         repo.get("topics").and_then(|x| x.as_array())
-                            .map(|a| a.iter().any(|x| matches!(x.as_str(),
-                                Some("self-hosted" | "selfhosted" | "homelab" | "home-lab"))))
+                            .map(|a| a.iter().any(|x| x.as_str()
+                                .map(|t| matches!(t.to_lowercase().as_str(),
+                                    "self-hosted" | "selfhosted" | "homelab" | "home-lab"))
+                                .unwrap_or(false)))
                             .unwrap_or(false)
                             || get("description").contains("self-hosted")
                             || get("description").contains("self hosted")
@@ -1771,15 +2088,8 @@ fn repo_matches(state: &Value, repo: &Value, query: &str) -> bool {
                     }
                     _ => false,
                 },
-                "has" => match v {
-                    "note" => pers.get("note").and_then(|n| n.as_str()).map(|n| !n.is_empty()).unwrap_or(false),
-                    "status" => pers.get("status").and_then(|n| n.as_str()).map(|n| !n.is_empty()).unwrap_or(false),
-                    _ => true,
-                },
-                "no" => match v {
-                    "status" => pers.get("status").and_then(|n| n.as_str()).map(|n| n.is_empty()).unwrap_or(true),
-                    _ => true,
-                },
+                "has" => present(v).unwrap_or(false),
+                "no" => present(v).map(|p| !p).unwrap_or(false),
                 "stars" => {
                     let n = repo.get("stars").and_then(|s| s.as_u64()).unwrap_or(0);
                     let (op, num) = if let Some(x) = v.strip_prefix(">=") { (">=", x) }
@@ -1796,10 +2106,8 @@ fn repo_matches(state: &Value, repo: &Value, query: &str) -> bool {
                     }
                 }
                 _ => haystack.contains(&tok.replace(['-', '_'], " ")),
-            }
-        } else {
-            haystack.contains(&tok.replace(['-', '_'], " "))
-        }
+            },
+            _ => haystack.contains(&tok.replace(['-', '_'], " ")),
         };
         if neg { !hit } else { hit }
     })
@@ -1807,6 +2115,7 @@ fn repo_matches(state: &Value, repo: &Value, query: &str) -> bool {
 
 fn repo_summary(state: &Value, repo: &Value) -> Value {
     let pers = personal_for(state, repo);
+    let pers_get = |k: &str| pers.and_then(|p| p.get(k)).cloned();
     json!({
         "full_name": repo.get("full_name"),
         "description": repo.get("description"),
@@ -1816,32 +2125,59 @@ fn repo_summary(state: &Value, repo: &Value) -> Value {
         "health": health_of(repo),
         "topics": repo.get("topics"),
         "url": repo.get("html_url"),
-        "status": pers.get("status").cloned().unwrap_or(json!("")),
-        "tags": pers.get("tags").cloned().unwrap_or(json!([])),
-        "note": pers.get("note").cloned().unwrap_or(json!("")),
+        "status": pers_get("status").unwrap_or(json!("")),
+        "tags": pers_get("tags").unwrap_or(json!([])),
+        "note": pers_get("note").unwrap_or(json!("")),
     })
 }
 
-fn search_catalog(state: &Value, query: &str, limit: usize) -> Vec<Value> {
-    let mut hits: Vec<Value> = state_repos(state).iter()
+/// Matching repos as borrowed refs, stars descending. Callers summarize
+/// only the slice they actually show.
+fn search_refs<'a>(state: &'a Value, query: &str) -> Vec<&'a Value> {
+    let mut hits: Vec<&Value> = state_repos(state).iter()
         .filter(|r| repo_matches(state, r, query))
-        .collect::<Vec<_>>()
-        .into_iter().cloned().collect();
+        .collect();
     hits.sort_by_key(|r| std::cmp::Reverse(r.get("stars").and_then(|s| s.as_u64()).unwrap_or(0)));
-    hits.iter().take(limit).map(|r| repo_summary(state, r)).collect()
+    hits
 }
 
-fn cli(args: &[String]) -> i32 {
+fn search_catalog(state: &Value, query: &str, limit: usize) -> Vec<Value> {
+    search_refs(state, query).into_iter().take(limit)
+        .map(|r| repo_summary(state, r)).collect()
+}
+
+fn category_counts(state: &Value) -> Vec<(String, usize)> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for r in state_repos(state) {
+        let cat = category_for(state, r);
+        match counts.get_mut(cat) {
+            Some(n) => *n += 1,
+            None => { counts.insert(cat.to_string(), 1); }
+        }
+    }
+    let mut rows: Vec<_> = counts.into_iter().collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    rows
+}
+
+fn triaged_count(state: &Value) -> usize {
+    state_repos(state).iter()
+        .filter(|r| personal_for(state, r)
+            .and_then(|p| p.get("status")).and_then(|s| s.as_str())
+            .map(|s| !s.is_empty()).unwrap_or(false))
+        .count()
+}
+
+fn cli(cmd: &Command) -> i32 {
     let state = load_state();
     let repos = state_repos(&state);
-    if repos.is_empty() && args[0] != "mcp" {
+    if repos.is_empty() && *cmd != Command::Mcp {
         eprintln!("No catalog yet at {}. Load your stars in StarYard first.", state_path().display());
         return 1;
     }
-    match args[0].as_str() {
-        "search" => {
-            let query = args[1..].join(" ");
-            for hit in search_catalog(&state, &query, 30) {
+    match cmd {
+        Command::Search { query } => {
+            for hit in search_catalog(&state, query, 30) {
                 println!("{}  ★{}  [{}]  {}",
                     hit["full_name"].as_str().unwrap_or(""),
                     hit["stars"].as_u64().unwrap_or(0),
@@ -1850,30 +2186,24 @@ fn cli(args: &[String]) -> i32 {
             }
             0
         }
-        "list" => {
-            let mut query = String::new();
-            let mut category = String::new();
-            let mut limit = 50usize;
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--category" if i + 1 < args.len() => { category = args[i + 1].clone(); i += 2; }
-                    "--status" if i + 1 < args.len() => { query.push_str(&format!("status:{} ", args[i + 1])); i += 2; }
-                    "--limit" if i + 1 < args.len() => { limit = args[i + 1].parse().unwrap_or(50); i += 2; }
-                    _ => i += 1,
-                }
-            }
-            for hit in search_catalog(&state, &query, usize::MAX).into_iter()
-                .filter(|h| category.is_empty()
-                    || h["category"].as_str().map(|c| c.eq_ignore_ascii_case(&category)).unwrap_or(false))
-                .take(limit) {
-                println!("{}  ★{}  [{}]", hit["full_name"].as_str().unwrap_or(""),
-                    hit["stars"].as_u64().unwrap_or(0), hit["category"].as_str().unwrap_or(""));
+        Command::List { category, status, limit } => {
+            let query = status.as_deref()
+                .map(|s| format!("status:{s}")).unwrap_or_default();
+            for repo in search_refs(&state, &query).into_iter()
+                .filter(|r| category.as_deref()
+                    .map(|c| category_matches(category_for(&state, r), c))
+                    .unwrap_or(true))
+                .take(*limit)
+            {
+                println!("{}  ★{}  [{}]",
+                    repo.get("full_name").and_then(|v| v.as_str()).unwrap_or(""),
+                    repo.get("stars").and_then(|v| v.as_u64()).unwrap_or(0),
+                    category_for(&state, repo));
             }
             0
         }
-        "show" => {
-            let name = args.get(1).map(|s| s.to_lowercase()).unwrap_or_default();
+        Command::Show { name } => {
+            let name = name.to_lowercase();
             match repos.iter().find(|r| r.get("full_name").and_then(|v| v.as_str())
                 .map(|f| f.to_lowercase()) == Some(name.clone())) {
                 Some(r) => {
@@ -1883,27 +2213,19 @@ fn cli(args: &[String]) -> i32 {
                 None => { eprintln!("Not in your catalog: {name}"); 1 }
             }
         }
-        "categories" => {
-            let mut counts: HashMap<String, usize> = HashMap::new();
-            for r in &repos { *counts.entry(category_for(&state, r)).or_default() += 1; }
-            let mut rows: Vec<_> = counts.into_iter().collect();
-            rows.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
-            for (cat, n) in rows { println!("{cat}: {n}"); }
+        Command::Categories => {
+            for (cat, n) in category_counts(&state) { println!("{cat}: {n}"); }
             0
         }
-        "stats" => {
-            let triaged = repos.iter()
-                .filter(|r| personal_for(&state, r).get("status")
-                    .and_then(|s| s.as_str()).map(|s| !s.is_empty()).unwrap_or(false))
-                .count();
+        Command::Stats => {
             println!("{} projects · {} triaged · source: {}",
-                repos.len(), triaged,
+                repos.len(), triaged_count(&state),
                 state.get("source").and_then(|v| v.as_str()).unwrap_or(""));
             0
         }
-        "changes" => {
+        Command::Changes => {
             let entries = state.pointer("/inbox/entries")
-                .and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                .and_then(|v| v.as_array()).map(|a| a.as_slice()).unwrap_or(&[]);
             if entries.is_empty() { println!("No changes recorded."); }
             for e in entries.iter().take(30) {
                 println!("{}{}", if e.get("read").and_then(|r| r.as_bool()).unwrap_or(false) { "  " } else { "● " },
@@ -1911,15 +2233,14 @@ fn cli(args: &[String]) -> i32 {
             }
             0
         }
-        "mcp" => mcp_serve(),
-        _ => 2,
+        Command::Mcp => mcp_serve(),
     }
 }
 
 fn mcp_tools() -> Value {
     json!([
         {"name": "search_stars",
-         "description": "Search the user's StarYard catalog of GitHub starred projects. Supports operators: lang:rust cat:ai topic:llm status:want|using|reference|dead tag:x health:active|quiet|stale|archived stars:>1000 has:note no:status, plus plain words.",
+         "description": "Search the user's StarYard catalog of GitHub starred projects. Operators (combine freely, prefix any with - to negate, e.g. -cat:games): lang:rust, cat:ai, cat:dev-tools, topic:llm, owner:torvalds, license:mit, status:want, status:using, status:reference, status:dead, tag:self-host, health:active, health:quiet, health:stale, health:archived, stars:>1000, stars:<=50, is:archived, is:fork, is:self-hosted, has:note, has:tag, has:status, has:license, has:homepage, no:note, no:tag, no:status, no:license, no:homepage. Plain words match name, description, topics, category, language, notes, and tags.",
          "inputSchema": {"type": "object", "properties": {
              "query": {"type": "string"},
              "limit": {"type": "integer", "default": 20}},
@@ -1953,9 +2274,7 @@ fn mcp_call(name: &str, args: &Value) -> Value {
             json!(search_catalog(&state, query, limit.min(100)))
         }
         "list_categories" => {
-            let mut counts: HashMap<String, usize> = HashMap::new();
-            for r in &repos { *counts.entry(category_for(&state, r)).or_default() += 1; }
-            json!(counts)
+            json!(category_counts(&state).into_iter().collect::<HashMap<_, _>>())
         }
         "get_project" => {
             let name = args.get("full_name").and_then(|v| v.as_str())
@@ -1967,11 +2286,7 @@ fn mcp_call(name: &str, args: &Value) -> Value {
             }
         }
         "catalog_stats" => {
-            let triaged = repos.iter()
-                .filter(|r| personal_for(&state, r).get("status")
-                    .and_then(|s| s.as_str()).map(|s| !s.is_empty()).unwrap_or(false))
-                .count();
-            json!({"projects": repos.len(), "triaged": triaged,
+            json!({"projects": repos.len(), "triaged": triaged_count(&state),
                    "source": state.get("source")})
         }
         "recent_changes" => {
@@ -2099,16 +2414,53 @@ mod tests {
         );
     }
 
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let dir = std::env::temp_dir()
+            .join(format!("staryard-test-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
     fn state_roundtrip_strips_token() {
-        let dir = std::env::temp_dir().join(format!("staryard-test-{}", std::process::id()));
-        std::env::set_var("STARYARD_DATA_DIR", &dir);
-        let out = write_state(r#"{"repos":[],"personal":{"a/b":{"note":"hi"}},"token":"secret"}"#).unwrap();
+        let dir = temp_dir("roundtrip");
+        let out = write_state_in(r#"{"repos":[],"personal":{"a/b":{"note":"hi"}},"token":"secret"}"#, &dir).unwrap();
         assert_eq!(out["ok"], true);
-        let back = read_state();
+        let back = read_state_in(&dir);
         assert_eq!(back["personal"]["a/b"]["note"], "hi");
         assert!(back.get("token").is_none());
-        std::env::remove_var("STARYARD_DATA_DIR");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn state_stale_guard_and_recovery() {
+        let dir = temp_dir("stale");
+        write_state_in(r#"{"repos":[],"updated_at":200}"#, &dir).unwrap();
+        // Older copy rejected; missing/non-numeric updated_at cannot bypass.
+        assert_eq!(write_state_in(r#"{"repos":[],"updated_at":100}"#, &dir).unwrap_err().0, 409);
+        assert_eq!(write_state_in(r#"{"repos":[]}"#, &dir).unwrap_err().0, 409);
+        assert_eq!(write_state_in(r#"{"repos":[],"updated_at":"300"}"#, &dir).unwrap_err().0, 409);
+        // Newer copy wins and leaves the previous good state as .bak.
+        write_state_in(r#"{"repos":[],"updated_at":300,"marker":"new"}"#, &dir).unwrap();
+        assert_eq!(read_state_in(&dir)["marker"], "new");
+        // Corrupt primary (incl. non-object JSON) recovers from .bak.
+        std::fs::write(dir.join("state.json"), "[1,2,3]").unwrap();
+        let recovered = read_state_in(&dir);
+        assert_eq!(recovered["recovered"], true);
+        assert_eq!(recovered["updated_at"], 200);
+        // Quarantined under a unique name, primary gone.
+        assert!(!dir.join("state.json").exists());
+        assert!(std::fs::read_dir(&dir).unwrap().flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("state.json.corrupt-")));
+        // load_state (CLI/MCP) also falls back to .bak.
+        std::fs::write(dir.join("state.json"), "not json").unwrap();
+        assert_eq!(load_state_in(&dir)["updated_at"], 200);
+        // Corrupt with no good backup: empty shape, not a panic.
+        std::fs::remove_file(dir.join("state.json.bak")).unwrap();
+        let empty = load_state_in(&dir);
+        assert_eq!(empty["repos"], json!([]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2122,5 +2474,122 @@ mod tests {
         assert_eq!(parse_repo_ref("https://example.com/foo"), None);
         assert_eq!(parse_repo_ref("owner/.."), None);
         assert_eq!(parse_repo_ref("-bad/repo"), None);
+        assert_eq!(parse_repo_ref("owner/.github").as_deref(), Some("owner/.github"));
+    }
+
+    fn catalog_state() -> Value {
+        json!({
+            "repos": [{
+                "id": 42, "full_name": "Torvalds/Linux", "description": "Kernel",
+                "topics": ["Kernel", "Self-Hosted"], "category": "Dev Tools",
+                "language": "Rust", "license": "MIT", "homepage": "https://example.com",
+                "stars": 100, "archived": false, "fork": false, "pushed_at": "2999-01-01"
+            }, {
+                "id": 43, "full_name": "x/media-app", "description": "Player",
+                "topics": [], "category": "Media & Design", "language": "",
+                "license": "", "homepage": "", "stars": 5,
+                "archived": false, "fork": false, "pushed_at": "2999-01-01"
+            }],
+            "personal": {"42": {"note": "try it", "status": "want", "tags": ["Homelab"]}},
+            "overrides": {"43": "AI & ML"}
+        })
+    }
+
+    #[test]
+    fn search_operators() {
+        let state = catalog_state();
+        let repos = state_repos(&state);
+        let m = |i: usize, q: &str| repo_matches(&state, &repos[i], q);
+        // has:/no: full value set; unknown values match nothing.
+        for q in ["has:note", "has:tag", "has:status", "has:license", "has:homepage"] {
+            assert!(m(0, q), "{q}");
+            assert!(!m(1, q), "{q}");
+            assert!(m(1, &q.replace("has:", "no:")), "{q} negated form");
+            assert!(!m(0, &q.replace("has:", "no:")), "{q} negated form");
+        }
+        assert!(!m(0, "has:bogus") && !m(0, "no:bogus"));
+        assert!(!m(1, "has:bogus") && !m(1, "no:bogus"));
+        // cat: word-sequence prefix semantics (override category for repo 1).
+        assert!(m(0, "cat:dev-tools") && m(0, "cat:dev") && m(0, "cat:tools"));
+        assert!(!m(0, "cat:sign") && !m(0, "cat:media"));
+        assert!(m(1, "cat:ai") && m(1, "cat:ai-ml") && !m(1, "cat:media"));
+        assert!(category_matches("Media & Design", "media"));
+        assert!(!category_matches("Media & Design", "sign"));
+        assert!(category_matches("AI & ML", "AI")); // CLI --category AI
+        // topic: case-insensitive; plain words match personal tags.
+        assert!(m(0, "topic:kernel") && m(0, "topic:KERNEL"));
+        assert!(m(0, "homelab") && !m(1, "homelab"));
+        assert!(m(0, "is:self-hosted") && m(0, "-cat:games") && !m(0, "-has:note"));
+    }
+
+    #[test]
+    fn install_word_boundaries() {
+        let readme = "docker runway\nbrew installfoo\nsudo apt install ripgrep\nnix-env -iA nixpkgs.ripgrep\npacman -Syu\ndocker run img\n";
+        assert_eq!(
+            detect_install_commands(readme),
+            vec!["sudo apt install ripgrep", "nix-env -iA nixpkgs.ripgrep",
+                 "pacman -Syu", "docker run img"]
+        );
+    }
+
+    #[test]
+    fn graphql_rename_not_missing() {
+        let requested = vec!["old/name".into(), "gone/repo".into()];
+        let found = vec!["new/name".into()];
+        // Renamed repo resolves under its new name: only the null alias is missing.
+        assert_eq!(graphql_not_found(&requested, &found, &["gone/repo".into()]),
+                   vec!["gone/repo".to_string()]);
+        assert!(graphql_not_found(&requested[..1], &found, &[]).is_empty());
+    }
+
+    #[test]
+    fn token_header_parsing() {
+        assert_eq!(parse_token_header(None).unwrap(), None);
+        assert_eq!(parse_token_header(Some("  ")).unwrap(), None);
+        assert_eq!(parse_token_header(Some("ghp_abc123")).unwrap().as_deref(), Some("ghp_abc123"));
+        assert_eq!(parse_token_header(Some("Bearer ghp_abc123")).unwrap().as_deref(), Some("ghp_abc123"));
+        assert_eq!(parse_token_header(Some("bearer  github_pat_X.y-z")).unwrap().as_deref(), Some("github_pat_X.y-z"));
+        for bad in ["has space", "tok\ten", "tökén"] {
+            assert_eq!(parse_token_header(Some(bad)).unwrap_err().0, 400, "{bad}");
+        }
+        assert_eq!(parse_token_header(Some(&"a".repeat(513))).unwrap_err().0, 400);
+        assert!(parse_token_header(Some(&"a".repeat(512))).is_ok());
+    }
+
+    #[test]
+    fn json_content_type_exact() {
+        assert!(is_json_content_type(Some("application/json")));
+        assert!(is_json_content_type(Some("application/json; charset=utf-8")));
+        assert!(is_json_content_type(Some("Application/JSON ;charset=UTF-8")));
+        assert!(!is_json_content_type(Some("application/json-patch")));
+        assert!(!is_json_content_type(Some("text/plain")));
+        assert!(!is_json_content_type(None));
+    }
+
+    #[test]
+    fn cli_strictness() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(parse_main_args(&[], None).unwrap(), MainAction::Serve { port: 7878 });
+        assert_eq!(parse_main_args(&args(&["--port=9000"]), None).unwrap(),
+                   MainAction::Serve { port: 9000 });
+        assert_eq!(parse_main_args(&args(&["-p", "9001"]), Some("8000")).unwrap(),
+                   MainAction::Serve { port: 9001 });
+        for bad in [&["bogus"][..], &["--bogus"][..], &["--port"][..],
+                    &["--port", "abc"][..], &["--port=0"][..], &["--port", "99999"][..],
+                    &["list", "--bogus"][..], &["list", "--limit"][..],
+                    &["list", "--limit", "abc"][..], &["list", "--limit=0"][..],
+                    &["list", "extra"][..], &["show"][..], &["show", "a/b", "c/d"][..],
+                    &["mcp", "extra"][..], &["search"][..], &["search", "--bogus"][..],
+                    &["categories", "x"][..]] {
+            assert!(parse_main_args(&args(bad), None).is_err(), "{bad:?}");
+        }
+        assert!(parse_main_args(&[], Some("notaport")).is_err());
+        assert_eq!(
+            parse_main_args(&args(&["list", "--category=AI", "--status", "want", "--limit=5"]), None).unwrap(),
+            MainAction::Run(Command::List {
+                category: Some("AI".into()), status: Some("want".into()), limit: 5 }));
+        assert_eq!(
+            parse_main_args(&args(&["search", "cat:ai", "-has:note"]), None).unwrap(),
+            MainAction::Run(Command::Search { query: "cat:ai -has:note".into() }));
     }
 }
