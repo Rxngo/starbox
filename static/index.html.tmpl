@@ -1096,6 +1096,7 @@ function renderRediscover(){
 }
 function migrateKeysSoon(){ setTimeout(migrateKeys, 0); }
 function appendSearch(term){
+  activeCollection = null;
   const cur = $("search").value.trim();
   if(!cur.split(/\s+/).includes(term))
     $("search").value = cur ? cur + " " + term : term;
@@ -1249,7 +1250,7 @@ function render(){
   document.querySelectorAll("[data-ptag]").forEach(t => t.onclick = e => {
     e.stopPropagation();
     if(selecting){ const card = t.closest(".card"); if(card) togglePick(card.dataset.repo, e.shiftKey); return; }
-    appendSearch("tag:" + t.dataset.ptag);
+    appendSearch("tag:" + t.dataset.ptag.toLowerCase().replace(/\s+/g, "-"));
   });
   document.querySelectorAll(".card").forEach(c => c.onclick = e => {
     if(selecting){
@@ -1532,7 +1533,9 @@ $("mdBtn").onclick = () => {
 $("exportBtn").onclick = () => {
   if(!repos.length) return toast("Load some projects first.");
   downloadFile("staryard-catalog.json",
-    JSON.stringify({source, repos, overrides, personal, customCats, inbox, collections}, null, 2),
+    JSON.stringify({source, sourceKind, repos, overrides, personal, customCats, inbox, collections,
+      username: $("username").value.trim(), list: $("repoList").value,
+      lastLoad: Number(localStorage.getItem("staryard.lastLoad") || 0)}, null, 2),
     "application/json");
 };
 $("importBtn").onclick = () => $("importFile").click();
@@ -1577,7 +1580,9 @@ $("importFile").addEventListener("change", async e => {
       collections = data.collections.filter(c => c && typeof c.name === "string" && typeof c.query === "string");
       store("staryard.collections", JSON.stringify(collections));
     }
-    sourceKind = "import"; store("staryard.sourceKind", sourceKind);
+    sourceKind = data.sourceKind || "import"; store("staryard.sourceKind", sourceKind);
+    if(data.username){ $("username").value = data.username; store("staryard.username", data.username); }
+    if(data.list){ $("repoList").value = data.list; store("staryard.list", data.list); }
     store("staryard.lastLoad", String(Date.now()));
     migrateKeys();
     resetFilters(); render(); renderChangesBadge();
@@ -1981,13 +1986,18 @@ function countMatches(query){
   return repos.filter(r => matchesQuery(r, query)).length;
 }
 $("saveCollection").onclick = () => {
-  const query = $("search").value.trim();
-  if(!query) return toast("Type a search first, then save it as a collection.");
+  const parts = [$("search").value.trim()];
+  if(activeCat) parts.push("cat:" + activeCat.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
+  if($("langFilter").value) parts.push("lang:" + $("langFilter").value.toLowerCase());
+  if($("healthFilter").value) parts.push("health:" + $("healthFilter").value);
+  if($("statusFilter").value) parts.push("status:" + $("statusFilter").value);
+  const query = parts.filter(Boolean).join(" ");
+  if(!query) return toast("Type a search or pick a filter first, then save it as a collection.");
+  if(collections.some(c => c.query === query))
+    return toast("That collection is already saved.");
   const name = query.length > 28 ? query.slice(0, 28) + "…" : query;
   collections.push({name, query});
-  if(!activeCat && !$("langFilter").value && !$("healthFilter").value &&
-     !$("statusFilter").value)
-    activeCollection = query;
+  activeCollection = query;
   store("staryard.collections", JSON.stringify(collections));
   renderCollections();
   toast("Collection saved.", true);
@@ -2182,6 +2192,7 @@ $("helpBtn").onclick = openHelp;
 
 // Native menu bar (desktop) + keyboard shortcuts (everywhere).
 function menuAction(action){
+  if(action !== "search" && (drawerRepo || activeModal)) return;
   switch(action){
     case "search": $("search").focus(); $("search").select(); break;
     case "triage": openTriage(); break;
@@ -2233,14 +2244,18 @@ async function quickAdd(ref){
     if(!res.ok || data.error) throw new Error(data.error || ("HTTP " + res.status));
     const added = (data.repos || []).map(normalizeRepo).filter(Boolean);
     if(!added.length) throw new Error("Couldn't fetch that repo.");
+    let wasUpdate = false;
     for(const r of added){
       const i = repos.findIndex(x => x.full_name.toLowerCase() === r.full_name.toLowerCase());
-      if(i >= 0) repos[i] = r; else repos.unshift(r);
+      if(i >= 0){ r.starred_at = repos[i].starred_at || r.starred_at; repos[i] = r; wasUpdate = true; }
+      else repos.unshift(r);
     }
     store("staryard.repos", JSON.stringify(repos));
     hayCache = new WeakMap();
     render();
-    toast("Added " + added[0].name + " to " + catOf(added[0]) + ".", true);
+    const visible = !!document.querySelector('.card[data-repo="' + CSS.escape(added[0].full_name) + '"]');
+    toast((wasUpdate ? "Updated " : "Added ") + added[0].name + " in " + catOf(added[0]) + "." +
+      (visible ? "" : " It's hidden by your current filters."), true);
   }catch(e){ toast(e.message); }
 }
 document.addEventListener("paste", e => {
