@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Build the StarYard desktop app (native window, no browser).
+# macOS: produces StarYard.app + .dmg under desktop/src-tauri/target/release/bundle/
+# Requires: Rust (rustup) and Xcode Command Line Tools on macOS.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+if ! command -v cargo >/dev/null; then
+  echo "Rust isn't installed. Get it from https://rustup.rs then re-run." >&2
+  exit 1
+fi
+if ! cargo tauri --version >/dev/null 2>&1; then
+  echo "Installing the Tauri CLI (one time)…"
+  cargo install tauri-cli --version "^2" --locked
+fi
+
+
+# App icon is generated (the repo sync is text-only): amber star on ink.
+python3 - <<'PYEOF'
+import struct, zlib, math, os
+W=512; cx=cy=W/2; R=W*0.36; r=R*0.45; pts=[]
+for i in range(10):
+    ang=-math.pi/2 + i*math.pi/5; rad=R if i%2==0 else r
+    pts.append((cx+rad*math.cos(ang), cy+rad*math.sin(ang)))
+def inside(x,y):
+    c=False; j=len(pts)-1
+    for i in range(len(pts)):
+        xi,yi=pts[i]; xj,yj=pts[j]
+        if ((yi>y)!=(yj>y)) and (x < (xj-xi)*(y-yi)/(yj-yi)+xi): c=not c
+        j=i
+    return c
+raw=b""
+for y in range(W):
+    raw+=b"\x00"
+    for x in range(W):
+        m=64
+        corner=(x<m and y<m and (x-m)**2+(y-m)**2>m*m) or (x>W-m and y<m and (x-(W-m))**2+(y-m)**2>m*m) or (x<m and y>W-m and (x-m)**2+(y-(W-m))**2>m*m) or (x>W-m and y>W-m and (x-(W-m))**2+(y-(W-m))**2>m*m)
+        raw+=bytes((0,0,0,0)) if corner else bytes((242,194,48,255)) if inside(x,y) else bytes((11,13,20,255))
+def chunk(t,data):
+    return struct.pack(">I",len(data))+t+data+struct.pack(">I",zlib.crc32(t+data)&0xffffffff)
+png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",W,W,8,6,0,0,0))+chunk(b"IDAT",zlib.compress(raw,6))+chunk(b"IEND",b"")
+os.makedirs("desktop/src-tauri/icons", exist_ok=True)
+open("desktop/src-tauri/icons/icon.png","wb").write(png)
+PYEOF
+
+cd desktop/src-tauri
+cargo tauri build
+echo
+echo "Done. Look in desktop/src-tauri/target/release/bundle/ for the app."

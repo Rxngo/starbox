@@ -1,0 +1,22 @@
+# Paste a list like this into StarYard's "Paste a list" tab.
+# owner/repo or full GitHub URLs both work.
+ollama/ollama
+openai/whisper
+https://github.com/dolphin-emu/dolphin
+RPCS3/rpcs3
+zed-industries/zed
+BurntSushi/ripgrep
+tauri-apps/tauri
+immich-app/immich
+jellyfin/jellyfin
+home-assistant/core
+n8n-io/n8n
+bitwarden/server
+syncthing/syncthing
+godotengine/godot
+facebook/react
+microsoft/vscode
+postgres/postgres
+localsend/localsend
+ventoy/Ventoy
+KDE/kdeconnect-kde
