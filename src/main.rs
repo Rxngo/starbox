@@ -1732,7 +1732,12 @@ fn repo_matches(state: &Value, repo: &Value, query: &str) -> bool {
         category_for(state, repo), get("language"),
         pers.get("note").and_then(|v| v.as_str()).unwrap_or("")
     ).to_lowercase().replace(['-', '_'], " ");
-    query.to_lowercase().split_whitespace().all(|tok| {
+    query.to_lowercase().split_whitespace().all(|raw| {
+        let (neg, tok) = match raw.strip_prefix('-') {
+            Some(rest) if !rest.is_empty() => (true, rest),
+            _ => (false, raw),
+        };
+        let hit = {
         if let Some((k, v)) = tok.split_once(':') {
             match k {
                 "lang" => get("language") == v,
@@ -1744,7 +1749,22 @@ fn repo_matches(state: &Value, repo: &Value, query: &str) -> bool {
                     .map(|a| a.iter().any(|t| t.as_str().map(|s| s.to_lowercase()) == Some(v.to_string())))
                     .unwrap_or(false),
                 "health" => health_of(repo) == v,
-                "is" => v == "archived" && repo.get("archived").and_then(|b| b.as_bool()).unwrap_or(false),
+                "owner" => get("full_name").split('/').next().unwrap_or("") == v,
+                "license" => get("license") == v,
+                "is" => match v {
+                    "archived" => repo.get("archived").and_then(|b| b.as_bool()).unwrap_or(false),
+                    "fork" => repo.get("fork").and_then(|b| b.as_bool()).unwrap_or(false),
+                    "self-hosted" | "selfhosted" => {
+                        repo.get("topics").and_then(|x| x.as_array())
+                            .map(|a| a.iter().any(|x| matches!(x.as_str(),
+                                Some("self-hosted" | "selfhosted" | "homelab" | "home-lab"))))
+                            .unwrap_or(false)
+                            || get("description").contains("self-hosted")
+                            || get("description").contains("self hosted")
+                            || get("description").contains("homelab")
+                    }
+                    _ => false,
+                },
                 "has" => match v {
                     "note" => pers.get("note").and_then(|n| n.as_str()).map(|n| !n.is_empty()).unwrap_or(false),
                     "status" => pers.get("status").and_then(|n| n.as_str()).map(|n| !n.is_empty()).unwrap_or(false),
@@ -1774,6 +1794,8 @@ fn repo_matches(state: &Value, repo: &Value, query: &str) -> bool {
         } else {
             haystack.contains(&tok.replace(['-', '_'], " "))
         }
+        };
+        if neg { !hit } else { hit }
     })
 }
 

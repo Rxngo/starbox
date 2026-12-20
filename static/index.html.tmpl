@@ -355,6 +355,7 @@
   }
 
   .health{display:inline-flex;align-items:center;gap:6px}
+  .selfhosted{color:var(--accent);border:1px solid color-mix(in srgb, var(--accent) 45%, transparent);border-radius:99px;padding:0 7px;font-size:11px}
   .health i{width:8px;height:8px;border-radius:50%;background:var(--muted);flex:none}
   .health.active i{background:#4cc38a}
   .health.quiet i{background:#d8a13a}
@@ -823,6 +824,8 @@ function healthOf(r){
   const days = (Date.now() - t) / 864e5;
   return days <= 180 ? "active" : days <= 730 ? "quiet" : "stale";
 }
+const isSelfHosted = r => r.topics.some(t => /^(self-hosted|selfhosted|homelab|home-lab)$/i.test(t))
+  || /self[- ]hosted|homelab/i.test(r.description || "");
 const HEALTH_LABEL = {active:"Active", quiet:"Quiet", stale:"Stale", archived:"Archived", unknown:"Unknown"};
 
 const esc = s => (s||"").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -1030,47 +1033,15 @@ function render(){
   langSel.innerHTML = '<option value="">All Languages</option>' +
     langs.map(l => '<option' + (l === curLang ? " selected" : "") + ">" + esc(l) + "</option>").join("");
 
-  const rawTokens = $("search").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const ops = [], tokens = [];
-  for(const t of rawTokens){
-    const m = t.match(/^(lang|cat|topic|status|tag|health|stars|is|has|no):(.+)$/);
-    if(m) ops.push([m[1], m[2]]);
-    else tokens.push(t.replace(/[-_]/g, " "));
-  }
-  const opMatch = r => {
-    const pers = persOf(r);
-    return ops.every(([k, v]) => {
-      switch(k){
-        case "lang": return r.language.toLowerCase() === v;
-        case "cat": { const q = v.replace(/[-_]/g, " ");
-          return catOf(r).toLowerCase().split(/[^a-z0-9]+/).some(w => w.startsWith(q)); }
-        case "topic": return r.topics.some(t => t.toLowerCase() === v);
-        case "status": return pers.status === v;
-        case "tag": return (pers.tags || []).some(t => t.toLowerCase() === v);
-        case "health": return healthOf(r) === v;
-        case "stars": {
-          const m = v.match(/^([<>]=?)?(\d+)$/); if(!m) return true;
-          const n = Number(m[2]);
-          return m[1] === ">" ? r.stars > n : m[1] === "<" ? r.stars < n :
-            m[1] === ">=" ? r.stars >= n : m[1] === "<=" ? r.stars <= n : r.stars === n;
-        }
-        case "is": return v === "archived" ? r.archived : v === "fork" ? r.fork : true;
-        case "has": return v === "note" ? !!pers.note : v === "status" ? !!pers.status :
-          v === "tag" ? (pers.tags || []).length > 0 : true;
-        case "no": return v === "status" ? !pers.status : v === "note" ? !pers.note : true;
-        default: return true;
-      }
-    });
-  };
   const healthSel = $("healthFilter").value, statusSel = $("statusFilter").value;
+  const query = $("search").value;
   let shown = repos.filter(r => {
     const pers = persOf(r);
     return (!activeCat || catOf(r) === activeCat) &&
     (!langSel.value || r.language === langSel.value) &&
     (!healthSel || healthOf(r) === healthSel) &&
     (!statusSel || (statusSel === "none" ? !pers.status : pers.status === statusSel)) &&
-    opMatch(r) &&
-    (!tokens.length || tokens.every(tok => haystack(r).includes(tok)));
+    matchesQuery(r, query);
   });
   const sort = $("sort").value;
   shown.sort((a,b) =>
@@ -1317,6 +1288,7 @@ function card(r){
       (r.pushed_at ? "<span>updated " + ago(r.pushed_at) + "</span>" : "") +
       (r.starred_at ? "<span>starred " + ago(r.starred_at) + "</span>" : "") +
       '<span class="health ' + healthOf(r) + '"><i></i>' + HEALTH_LABEL[healthOf(r)] + "</span>" +
+      (isSelfHosted(r) ? '<span class="selfhosted" title="Self-hosted / homelab">self-hosted</span>' : "") +
     "</div>" +
     personalBlock(r) +
     '<div class="foot"><select data-override="' + esc(keyOf(r)) + '" data-name="' + esc(r.full_name) + '" data-focus-key="override:' + esc(r.full_name) +
@@ -1735,8 +1707,15 @@ function renderCollections(){
 function matchesQuery(r, query){
   const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const pers = persOf(r);
-  return tokens.every(t => {
-    const m = t.match(/^(lang|cat|topic|status|tag|health|stars|is|has|no):(.+)$/);
+  return tokens.every(raw => {
+    const neg = raw.startsWith("-") && raw.length > 1;
+    const t = neg ? raw.slice(1) : raw;
+    const hit = matchToken(r, pers, t);
+    return neg ? !hit : hit;
+  });
+}
+function matchToken(r, pers, t){
+    const m = t.match(/^(lang|cat|topic|status|tag|health|stars|is|has|no|owner|license):(.+)$/);
     if(!m) return haystack(r).includes(t.replace(/[-_]/g, " "));
     const v = m[2];
     switch(m[1]){
@@ -1753,13 +1732,15 @@ function matchesQuery(r, query){
         return sm[1] === ">" ? r.stars > n : sm[1] === "<" ? r.stars < n :
           sm[1] === ">=" ? r.stars >= n : sm[1] === "<=" ? r.stars <= n : r.stars === n;
       }
-      case "is": return v === "archived" ? r.archived : v === "fork" ? r.fork : false;
+      case "owner": return r.owner.toLowerCase() === v;
+      case "license": return (r.license || "").toLowerCase() === v;
+      case "is": return v === "archived" ? r.archived : v === "fork" ? r.fork :
+        v === "self-hosted" || v === "selfhosted" ? isSelfHosted(r) : false;
       case "has": return v === "note" ? !!pers.note : v === "status" ? !!pers.status :
         v === "tag" ? (pers.tags || []).length > 0 : false;
       case "no": return v === "status" ? !pers.status : v === "note" ? !pers.note : false;
       default: return false;
     }
-  });
 }
 function countMatches(query){
   return repos.filter(r => matchesQuery(r, query)).length;
