@@ -55,6 +55,12 @@ os.makedirs("desktop/src-tauri/icons", exist_ok=True)
 open("desktop/src-tauri/icons/icon.png","wb").write(png)
 PYEOF
 
+# Turn the 1024px source into the full desktop icon set (icon.icns, icon.ico,
+# PNGs). tauri-bundler rejects a lone 1024px icon.png with "No matching IconType".
+# Mobile icons aren't used by this desktop app.
+(cd desktop/src-tauri && cargo tauri icon icons/icon.png)
+rm -rf desktop/src-tauri/icons/android desktop/src-tauri/icons/ios
+
 cd desktop/src-tauri
 cargo tauri build
 echo

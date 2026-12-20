@@ -1,5 +1,5 @@
 /target
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
-desktop/src-tauri/icons/icon.png
+desktop/src-tauri/icons/
 dist/
