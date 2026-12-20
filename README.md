@@ -59,7 +59,8 @@ token in the UI instead.
 ## What it does
 
 - **Auto-categorization** from topics/name/description, with per-card manual
-  override and custom categories — corrections are remembered.
+  override (with Undo) and custom categories — corrections are remembered.
+  Borderline calls show a "near X" badge; `is:uncertain` finds them all.
 - **Triage mode** (`t`) — keyboard queue through un-annotated projects:
   `1`–`4` set Want to Try / Using It / Reference / Dead to Me.
 - **Bulk actions** — Select mode with shift-click ranges; set category,
@@ -71,10 +72,12 @@ token in the UI instead.
   about a year ago, forgotten gems, recently revived.
 - **Search operators** — `lang:rust cat:ai cat:dev-tools topic:llm
   owner:torvalds license:mit status:want status:using tag:self-host
-  health:active stars:>1000 is:archived is:fork is:self-hosted has:note
-  has:tag has:status has:license has:homepage no:note no:tag no:status`,
-  combinable with plain words (which also match your tags); prefix any
-  operator with `-` to negate it (e.g. `-cat:games`). `/` focuses search.
+  health:active stars:>1000 updated:<90d starred:<30d is:archived is:fork
+  is:self-hosted is:uncertain has:note has:tag has:status has:license
+  has:homepage no:note no:tag no:status`, combinable with plain words and
+  quoted phrases (`"self hosted"`, which also match your tags); prefix any
+  operator with `-` to negate it (e.g. `-cat:games`). `/` focuses search,
+  `?` opens the operator/shortcut sheet.
 - **Detail inspector** — README excerpt, latest release, detected install
   commands with copy buttons, your notes/tags/status.
 - **Export** — JSON (full catalog + personal layer, re-importable) and
