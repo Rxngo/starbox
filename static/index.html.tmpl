@@ -1135,7 +1135,8 @@ function render(){
     '" style="flex:' + (counts[c] || 0) + '" title="' + esc(c) + ": " + (counts[c] || 0) + '"></span>').join("");
   $("sharebar").style.display = repos.length ? "flex" : "none";
   document.querySelectorAll(".cat").forEach(b => b.onclick = () => {
-    activeCat = b.dataset.cat; activeCollection = null; render();
+    activeCat = b.dataset.cat; activeCollection = null;
+    window._renderCap = 120; render();
   });
   document.querySelectorAll("[data-delcat]").forEach(b => b.onclick = () => {
     const name = b.dataset.delcat;
@@ -1216,10 +1217,16 @@ function render(){
     if(healthSel) activeFilters.push("health " + HEALTH_LABEL[healthSel]);
     if(statusSel) activeFilters.push("status " +
       (statusSel === "none" ? "No Status" : STATUSES[statusSel]));
+    const badOp = query.trim().split(/\s+/).map(tok => tok.replace(/^-/, ""))
+      .find(tok => /^[a-z]+:/.test(tok) &&
+        !/^(lang|cat|topic|status|tag|health|stars|forks|is|has|no|owner|license):/.test(tok));
     $("results").innerHTML = errorBanner +
       '<div class="empty"><p>No projects match ' +
       (activeFilters.length ? esc(activeFilters.join(" · ")) : "those filters") +
-      '.</p><p style="margin-top:16px">' +
+      ".</p>" + (badOp
+        ? '<p class="hint">"' + esc(badOp.split(":")[0]) +
+          ':" isn\'t a known operator — press ? for the list.</p>' : "") +
+      '<p style="margin-top:16px">' +
       '<button class="btn" id="clearFilters">Clear Filters</button></p></div>';
     $("clearFilters").onclick = () => { resetFilters(); render(); };
     wireLoadError(); restoreFocus();
@@ -1384,8 +1391,10 @@ async function openDrawer(fullName){
         const ta = document.createElement("textarea");
         ta.value = b.dataset.copy; document.body.appendChild(ta);
         ta.select();
-        try{ document.execCommand("copy"); b.textContent = "Copied"; }
-        catch(_){ toast("Copy failed — the command is shown in full on hover."); }
+        let ok = false;
+        try{ ok = document.execCommand("copy"); }catch(_){}
+        if(ok) b.textContent = "Copied";
+        else toast("Copy failed — the command is shown in full on hover.");
         ta.remove();
       }
       setTimeout(() => b.textContent = "Copy", 1600);
@@ -1413,7 +1422,15 @@ function closeDrawer(){
   drawerReturnFocus = null;
   drawerReturnKey = null;
 }
-window.addEventListener("beforeunload", () => { if(flushDrawerSave) flushDrawerSave(); });
+window.addEventListener("beforeunload", () => {
+  if(flushDrawerSave) flushDrawerSave();
+  try{
+    const payload = JSON.stringify({repos, source, overrides, personal, customCats, inbox, collections,
+      username: $("username").value.trim(), list: $("repoList").value, updated_at: Date.now(),
+      lastLoad: Number(localStorage.getItem("staryard.lastLoad") || 0), sourceKind});
+    navigator.sendBeacon("/api/state", new Blob([payload], {type: "application/json"}));
+  }catch(e){}
+});
 
 function card(r){
   const cat = catOf(r);
@@ -1585,6 +1602,7 @@ $("importFile").addEventListener("change", async e => {
     if(data.list){ $("repoList").value = data.list; store("staryard.list", data.list); }
     store("staryard.lastLoad", String(Date.now()));
     migrateKeys();
+    loadError = null;
     resetFilters(); render(); renderChangesBadge();
     toast("Imported " + repos.length + " projects." + keptNote, true);
   }catch(err){ toast("That file doesn't look like a StarYard export."); }
@@ -2252,6 +2270,7 @@ async function quickAdd(ref){
     }
     store("staryard.repos", JSON.stringify(repos));
     hayCache = new WeakMap();
+    loadError = null;
     render();
     const visible = !!document.querySelector('.card[data-repo="' + CSS.escape(added[0].full_name) + '"]');
     toast((wasUpdate ? "Updated " : "Added ") + added[0].name + " in " + catOf(added[0]) + "." +
