@@ -4,8 +4,9 @@
 on GitHub, enriches each one (logo, description, stars, language, topics,
 license, health), and sorts them by what they're for: **AI & ML, Emulation,
 Games, Dev Tools, Web & Frontend, Mobile, Security, Data & Databases,
-Media & Design, System & OS, Automation, Productivity, Other** — plus your
-own custom categories.
+Media & Design, System & OS, Automation, Productivity, Communication,
+Finance & Business, Learning & Lists, Other** — plus your own custom
+categories.
 
 It's a native macOS-style app (split-view sidebar, integrated toolbar) built
 in Rust. Local-first: no account, no telemetry, no cloud. Your catalog, notes,
@@ -23,7 +24,9 @@ prompt — it asks standalone app vs browser version first.
 **Desktop app (macOS, no browser):**
 
 ```bash
-./build-desktop.sh   # StarYard.app + .dmg in desktop/src-tauri/target/release/bundle/
+./build-desktop.sh
+# → desktop/src-tauri/target/release/bundle/macos/StarYard.app
+#   desktop/src-tauri/target/release/bundle/dmg/StarYard_*.dmg
 ```
 
 **Or the single binary + browser UI:**
@@ -34,7 +37,15 @@ cargo run --release        # then open http://127.0.0.1:7878
 ```
 
 You need [Rust](https://rustup.rs) installed once. Both modes share the same
-server, UI, and `~/.staryard` state.
+server, UI, and `~/.staryard` state. The binary isn't installed on your
+`PATH` — run it by path (`./target/release/staryard`) or symlink it yourself.
+
+Notes: the desktop bundle is unsigned/unnotarized — fine when you build it
+yourself, but a shared `.dmg` will trip Gatekeeper on someone else's Mac.
+And a Finder-launched `.app` inherits no shell environment, so env-based
+config (`STARYARD_GITHUB_CLIENT_ID` for Connect GitHub, `GITHUB_TOKEN`,
+`PORT`) only applies when launched from a terminal; in the app, paste a
+token in the UI instead.
 
 ## Fill it
 
@@ -58,9 +69,9 @@ server, UI, and `~/.staryard` state.
   went stale since last load.
 - **Worth Another Look** — rediscovery strip: want-to-try untouched, starred
   about a year ago, forgotten gems, recently revived.
-- **Search operators** — `lang:rust cat:ai status:want tag:self-host
-  health:active stars:>1000 has:note no:status`, combinable with plain words.
-  `/` focuses search.
+- **Search operators** — `lang:rust cat:ai topic:llm status:want
+  tag:self-host health:active stars:>1000 is:archived has:note no:status`,
+  combinable with plain words. `/` focuses search.
 - **Detail inspector** — README excerpt, latest release, detected install
   commands with copy buttons, your notes/tags/status.
 - **Export** — JSON (full catalog + personal layer, re-importable) and
@@ -73,8 +84,9 @@ server, UI, and `~/.staryard` state.
 - **Compare** — select 2–4 projects and compare stars, forks, language,
   license, health, and status side by side.
 - **Native menu bar + shortcuts** (desktop) — File/Edit/View/Window menus;
-  ⌘F search, ⌘T triage, ⌘R refresh, ⌘E export, ⌘1/⌘2 grid/list. The same
-  shortcuts work in the browser version.
+  ⌘F search, ⌘T triage, ⌘R refresh, ⌘E export, ⌘1/⌘2 grid/list. In the
+  browser version ⌘F/⌘E work, but ⌘R/⌘T/⌘1/⌘2 are browser-reserved
+  (reload / new tab / tab switch) — use `t` for triage there.
 - **Agent access (MCP + CLI)** — coding agents can query your library:
   `staryard mcp` serves MCP over stdio (tools: `search_stars`,
   `list_categories`, `get_project`, `catalog_stats`, `recent_changes`), and
@@ -83,8 +95,9 @@ server, UI, and `~/.staryard` state.
   directly. Add to Claude Code with:
   `claude mcp add staryard -- /path/to/staryard mcp`
 - **GitHub write-back** (token with `user` scope) — **Sync Lists** mirrors
-  categories into native GitHub Lists (note: GitHub replaces each repo's
-  list membership, so synced repos land in exactly their category list),
+  categories into native GitHub Lists, created private (note: GitHub
+  replaces each repo's list membership, so synced repos land in exactly
+  their category list),
   and **Unstar** (drawer or bulk) removes stars on GitHub for real.
 - **Auto-refresh** — a catalog older than 24h refreshes quietly on open.
 - **Connect GitHub** — optional OAuth device flow or a pasted token raises
@@ -119,9 +132,17 @@ desktop/               Tauri shell — native window around the same server+UI
   detected install commands
 - `GET/POST /api/state` — catalog + personal layer persisted to
   `~/.staryard/state.json` (atomic writes, backup + corrupt-file quarantine)
-- Categorization is scored keyword matching in Rust: topics ×3 (capped),
-  name ×2 (word-boundary), description ×1, score floor, platform topics
-  downweighted (see `RULES` in `main.rs` — easy to tune)
+- `POST /api/releases` — latest-release check for Want/Using projects
+  (feeds the Changes inbox)
+- `POST /api/unstar` / `POST /api/lists-sync` — GitHub write-back (token
+  with `user` scope; the `GITHUB_TOKEN` env var is never used for writes)
+- `GET /api/oauth/status`, `POST /api/oauth/start`, `POST /api/oauth/poll` —
+  optional OAuth device flow (needs `STARYARD_GITHUB_CLIENT_ID`)
+- `GET  /api/health` — liveness/identity check
+- Categorization is scored keyword matching in Rust: exact topics ×3
+  (capped), compound-topic word matches ×2, name/owner ×2 (word-boundary,
+  camelCase-aware), description ×1, score floor; platform/framework topics
+  downweighted so purpose beats implementation (see `RULES` in `main.rs`)
 
 Dependencies are deliberately tiny: `tiny_http`, `ureq`, `serde`, `serde_json`
 (+ Tauri for the desktop shell). No async runtime, no database, no frontend

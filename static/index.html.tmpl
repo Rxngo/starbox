@@ -686,14 +686,16 @@ function scheduleSync(){
 }
 async function syncState(){
   const updated_at = Date.now();
-  try{ localStorage.setItem("staryard.updated_at", String(updated_at)); }catch(e){}
   try{
     const res = await fetch("/api/state", {method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({repos, source, overrides, personal, customCats, inbox, collections,
         username: $("username").value.trim(), list: $("repoList").value, updated_at,
         lastLoad: Number(localStorage.getItem("staryard.lastLoad") || 0), sourceKind})});
-    if(res.ok) $("syncNote").textContent = "Catalog and notes saved to ~/.staryard.";
+    if(res.ok){
+      try{ localStorage.setItem("staryard.updated_at", String(updated_at)); }catch(e){}
+      $("syncNote").textContent = "Catalog and notes saved to ~/.staryard.";
+    }
   }catch(e){ /* file:// preview or server down — localStorage still holds it */ }
 }
 async function adoptServerState(){
@@ -706,7 +708,7 @@ async function adoptServerState(){
   if(!data || data.empty) { if(repos.length) scheduleSync(); return; }
   const localAt = Number(localStorage.getItem("staryard.updated_at") || 0);
   const serverAt = Number(data.updated_at || 0);
-  if(repos.length && serverAt <= localAt) return; // local is newer
+  if(repos.length && serverAt <= localAt){ scheduleSync(); return; } // local is newer
   adoptingServerState = true;
   repos = (Array.isArray(data.repos) ? data.repos : []).map(normalizeRepo).filter(Boolean);
   source = data.source || "";
@@ -1138,7 +1140,10 @@ function render(){
     if(window.getSelection && window.getSelection().toString()) return;
     openDrawer(c.dataset.repo);
   });
-  document.querySelectorAll("[data-open]").forEach(b => b.onclick = () => openDrawer(b.dataset.open));
+  document.querySelectorAll("[data-open]").forEach(b => b.onclick = e => {
+    if(selecting){ e.stopPropagation(); togglePick(b.dataset.open, e.shiftKey); }
+    else openDrawer(b.dataset.open);
+  });
   if(focusKey){
     const el = document.querySelector('[data-focus-key="' + CSS.escape(focusKey) + '"]');
     if(el) el.focus({preventScroll: true});
@@ -1351,7 +1356,29 @@ $("search").addEventListener("input", () => {
 });
 ["sort","langFilter","healthFilter","statusFilter"].forEach(id => $(id).addEventListener("input", render));
 $("overlay").onclick = closeDrawer;
-document.addEventListener("keydown", e => { if(e.key === "Escape") closeDrawer(); });
+document.addEventListener("keydown", e => {
+  if(e.key !== "Escape") return;
+  if($("triage").classList.contains("on")) return; // triage handler owns it
+  if($("inbox").classList.contains("on")) closeInbox();
+  else if(drawerRepo) closeDrawer();
+});
+// Exports go through the local server into ~/Downloads (blob downloads
+// no-op in the desktop WKWebView); browser fallback if the server is absent.
+async function downloadFile(filename, content, mime){
+  try{
+    const res = await fetch("/api/export", {method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({filename, content})});
+    const data = await res.json();
+    if(res.ok && data.path){ toast("Saved to " + data.path, true); return; }
+    throw new Error(data.error || "export failed");
+  }catch(e){
+    const blob = new Blob([content], {type: mime});
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = filename; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }
+}
 $("mdBtn").onclick = () => {
   if(!repos.length) return toast("Load some projects first.");
   const lines = ["# My starred projects", "", "Organized with StarYard.", ""];
@@ -1372,18 +1399,13 @@ $("mdBtn").onclick = () => {
     }
     lines.push("");
   }
-  const blob = new Blob([lines.join("\n")], {type:"text/markdown"});
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob); a.download = "staryard-stars.md"; a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-  toast("Markdown list downloaded.", true);
+  downloadFile("staryard-stars.md", lines.join("\n"), "text/markdown");
 };
 $("exportBtn").onclick = () => {
   if(!repos.length) return toast("Load some projects first.");
-  const blob = new Blob([JSON.stringify({source, repos, overrides, personal, customCats}, null, 2)], {type:"application/json"});
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob); a.download = "staryard-catalog.json"; a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  downloadFile("staryard-catalog.json",
+    JSON.stringify({source, repos, overrides, personal, customCats, inbox, collections}, null, 2),
+    "application/json");
 };
 $("importBtn").onclick = () => $("importFile").click();
 $("importFile").addEventListener("change", async e => {
@@ -1394,7 +1416,11 @@ $("importFile").addEventListener("change", async e => {
     const data = JSON.parse(await file.text());
     const list = Array.isArray(data) ? data : data.repos;
     if(!Array.isArray(list)) throw new Error("no repos");
-    repos = list.map(normalizeRepo).filter(Boolean);
+    const seen = new Set();
+    repos = list.map(normalizeRepo).filter(Boolean).filter(r => {
+      const k = r.id ? "id:" + r.id : r.full_name.toLowerCase();
+      if(seen.has(k)) return false; seen.add(k); return true;
+    });
     source = (data && data.source) || "imported catalog";
     let keptNote = "";
     if(data.overrides) overrides = plainObj(data.overrides);
@@ -1408,7 +1434,19 @@ $("importFile").addEventListener("change", async e => {
     store("staryard.overrides", JSON.stringify(overrides));
     store("staryard.source", source);
     store("staryard.customCats", JSON.stringify(customCats));
-    resetFilters(); render();
+    if(data.inbox && typeof data.inbox === "object"){
+      inbox = {entries: Array.isArray(data.inbox.entries) ? data.inbox.entries : [],
+               lastRelease: plainObj(data.inbox.lastRelease)};
+      store("staryard.inbox", JSON.stringify(inbox));
+    }
+    if(Array.isArray(data.collections)){
+      collections = data.collections.filter(c => c && typeof c.name === "string" && typeof c.query === "string");
+      store("staryard.collections", JSON.stringify(collections));
+    }
+    sourceKind = "import"; store("staryard.sourceKind", sourceKind);
+    store("staryard.lastLoad", String(Date.now()));
+    migrateKeys();
+    resetFilters(); render(); renderChangesBadge();
     toast("Imported " + repos.length + " projects." + keptNote, true);
   }catch(err){ toast("That file doesn't look like a StarYard export."); }
 });
@@ -1538,10 +1576,7 @@ function renderBulkbar(){
   };
   $("bulkMd").onclick = () => {
     const lines = picked().map(r => "- [" + r.name + "](" + r.html_url + ") — " + (r.description || ""));
-    const blob = new Blob([lines.join("\n") + "\n"], {type: "text/markdown"});
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob); a.download = "staryard-selection.md"; a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    downloadFile("staryard-selection.md", lines.join("\n") + "\n", "text/markdown");
   };
   $("bulkClear").onclick = () => { selected.clear(); renderBulkbar(); render(); };
   $("bulkUnstar").onclick = () => unstarRepos(picked());
@@ -1663,8 +1698,19 @@ function openInbox(){
     closeInbox(); openDrawer(b.dataset.inboxRepo);
   });
   box.onclick = e => { if(e.target === box) closeInbox(); };
+  focusInbox();
 }
-function closeInbox(){ $("inbox").classList.remove("on"); }
+let inboxReturnFocus = null;
+function focusInbox(){
+  inboxReturnFocus = document.activeElement;
+  const c = $("inboxClose"); if(c) c.focus();
+}
+function closeInbox(){
+  $("inbox").classList.remove("on");
+  if(inboxReturnFocus && document.contains(inboxReturnFocus))
+    inboxReturnFocus.focus({preventScroll: true});
+  inboxReturnFocus = null;
+}
 $("changesBtn").onclick = openInbox;
 renderChangesBadge();
 
@@ -1686,28 +1732,37 @@ function renderCollections(){
     renderCollections();
   });
 }
-function countMatches(query){
-  const saved = $("search").value;
-  // Evaluate with the same operator logic by temporarily swapping the query
-  // is fragile; instead count via a lightweight operator check.
+function matchesQuery(r, query){
   const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  return repos.filter(r => tokens.every(t => {
-    const m = t.match(/^(lang|cat|topic|status|tag|health|is|has|no):(.+)$/);
+  const pers = persOf(r);
+  return tokens.every(t => {
+    const m = t.match(/^(lang|cat|topic|status|tag|health|stars|is|has|no):(.+)$/);
     if(!m) return haystack(r).includes(t.replace(/[-_]/g, " "));
-    const pers = persOf(r), v = m[2];
+    const v = m[2];
     switch(m[1]){
       case "lang": return r.language.toLowerCase() === v;
-      case "cat": return catOf(r).toLowerCase().includes(v.replace(/[-_]/g, " "));
+      case "cat": { const q = v.replace(/[-_]/g, " ");
+        return catOf(r).toLowerCase().split(/[^a-z0-9]+/).some(w => w.startsWith(q)); }
       case "topic": return r.topics.some(x => x.toLowerCase() === v);
       case "status": return pers.status === v;
       case "tag": return (pers.tags || []).some(x => x.toLowerCase() === v);
       case "health": return healthOf(r) === v;
-      case "is": return v === "archived" ? r.archived : v === "fork" ? r.fork : true;
-      case "has": return v === "note" ? !!pers.note : v === "status" ? !!pers.status : true;
-      case "no": return v === "status" ? !pers.status : true;
-      default: return true;
+      case "stars": {
+        const sm = v.match(/^([<>]=?)?(\d+)$/); if(!sm) return false;
+        const n = Number(sm[2]);
+        return sm[1] === ">" ? r.stars > n : sm[1] === "<" ? r.stars < n :
+          sm[1] === ">=" ? r.stars >= n : sm[1] === "<=" ? r.stars <= n : r.stars === n;
+      }
+      case "is": return v === "archived" ? r.archived : v === "fork" ? r.fork : false;
+      case "has": return v === "note" ? !!pers.note : v === "status" ? !!pers.status :
+        v === "tag" ? (pers.tags || []).length > 0 : false;
+      case "no": return v === "status" ? !pers.status : v === "note" ? !pers.note : false;
+      default: return false;
     }
-  })).length;
+  });
+}
+function countMatches(query){
+  return repos.filter(r => matchesQuery(r, query)).length;
 }
 $("saveCollection").onclick = () => {
   const query = $("search").value.trim();
@@ -1752,6 +1807,7 @@ function openCompare(list){
     }).join("") + "</table></div>";
   $("inboxClose").onclick = closeInbox;
   box.onclick = e => { if(e.target === box) closeInbox(); };
+  focusInbox();
 }
 
 // ---------- Triage mode ----------
@@ -1904,6 +1960,10 @@ repos = (Array.isArray(readJSON("staryard.repos", [])) ? readJSON("staryard.repo
 personal = normalizePersonal(personal);
 source = localStorage.getItem("staryard.source") || "";
 migrateKeys();
+window.addEventListener("storage", e => {
+  // Another tab edited: adopt its state instead of clobbering it.
+  if(e.key === "staryard.updated_at") adoptServerState();
+});
 render();
 adoptServerState().then(() => {
   // Auto-refresh: catalog older than 24h with a known username refreshes

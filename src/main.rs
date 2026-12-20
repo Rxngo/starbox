@@ -75,6 +75,7 @@ fn state_path() -> std::path::PathBuf {
 static STATE_LOCK: Mutex<()> = Mutex::new(());
 
 fn read_state() -> Value {
+    let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     match std::fs::read_to_string(state_path()) {
         Ok(text) => match serde_json::from_str(&text) {
             Ok(v) => v,
@@ -90,7 +91,9 @@ fn read_state() -> Value {
                 json!({"empty": true})
             }
         },
-        Err(_) => json!({"empty": true}),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({"empty": true}),
+        // A read error is not "no state" — say so, or the UI would overwrite.
+        Err(e) => json!({"error": format!("Could not read saved state: {e}")}),
     }
 }
 
@@ -100,6 +103,18 @@ fn write_state(body: &str) -> Result<Value, (u16, String)> {
     let obj = parsed.as_object_mut()
         .ok_or((400, "State must be a JSON object.".to_string()))?;
     obj.remove("token"); // never persist credentials server-side
+    // Stale-tab guard: refuse to overwrite newer state with an older copy.
+    if let Some(incoming) = obj.get("updated_at").and_then(|v| v.as_u64()) {
+        if let Ok(existing) = std::fs::read_to_string(state_path()) {
+            if let Ok(prev) = serde_json::from_str::<Value>(&existing) {
+                if let Some(stored) = prev.get("updated_at").and_then(|v| v.as_u64()) {
+                    if incoming < stored {
+                        return Err((409, "Saved state is newer than this copy; reload to adopt it.".into()));
+                    }
+                }
+            }
+        }
+    }
     obj.entry("schema_version").or_insert(json!(1));
     let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = data_dir();
@@ -387,6 +402,13 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
             let repo = query_param(&query, "repo").unwrap_or_default();
             detail(&repo, token.as_deref(), &cache).map(json_response)
         }
+        (Method::Post, "/api/export") => {
+            let mut body = String::new();
+            match req.as_reader().take(16_000_001).read_to_string(&mut body) {
+                Ok(_) => export_file(&body).map(json_response),
+                Err(_) => Err((400, "Could not read the request body.".into())),
+            }
+        }
         (Method::Post, "/api/unstar") | (Method::Post, "/api/lists-sync") => {
             let ctype = header_value(&req, "content-type").unwrap_or_default();
             if !ctype.to_lowercase().starts_with("application/json") {
@@ -428,7 +450,7 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
             }
         }
         (_, "/") | (_, "/index.html") | (_, "/api/health") | (_, "/api/starred")
-        | (_, "/api/detail") | (_, "/api/enrich") | (_, "/api/releases") | (_, "/api/unstar") | (_, "/api/lists-sync") | (_, "/api/state")
+        | (_, "/api/detail") | (_, "/api/enrich") | (_, "/api/releases") | (_, "/api/unstar") | (_, "/api/lists-sync") | (_, "/api/export") | (_, "/api/state")
         | (_, "/api/oauth/status") | (_, "/api/oauth/start") | (_, "/api/oauth/poll") => {
             Err((405, "Method not allowed.".into()))
         }
@@ -778,7 +800,22 @@ fn starred(user: &str, token: Option<&str>, cache: &Cache) -> Result<Value, (u16
         let url = format!(
             "https://api.github.com/users/{user}/starred?per_page=100&page={page}&sort=created&direction=desc"
         );
-        let data = github_get(&url, token, true)?;
+        let data = match github_get(&url, token, true) {
+            Ok(d) => d,
+            Err(e) if !repos.is_empty() => {
+                // Keep what we have; a transient page failure shouldn't
+                // discard hundreds of fetched stars.
+                let out = json!({
+                    "source": format!("starred by @{user}"),
+                    "count": repos.len(),
+                    "truncated": true,
+                    "errors": [{"input": format!("page {page}"), "error": e.1}],
+                    "repos": repos,
+                });
+                return Ok(out);
+            }
+            Err(e) => return Err(e),
+        };
         let items = data.as_array().cloned()
             .ok_or((502, "GitHub sent an unexpected response shape.".to_string()))?;
         if items.is_empty() {
@@ -910,6 +947,40 @@ fn releases(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
         out.extend(results);
     }
     Ok(json!({"releases": out}))
+}
+
+/// POST /api/export {"filename": "staryard-catalog.json", "content": "..."}
+/// Writes into ~/Downloads and returns the path. Blob-URL downloads no-op
+/// in WKWebView, so the desktop app exports through here; the browser UI
+/// falls back to a normal download if this fails.
+fn export_file(body: &str) -> Result<Value, (u16, String)> {
+    let parsed: Value = serde_json::from_str(body)
+        .map_err(|_| (400, "Send JSON like {\"filename\": \"x.md\", \"content\": \"...\"}".to_string()))?;
+    let filename = parsed.get("filename").and_then(|v| v.as_str()).unwrap_or("");
+    let content = parsed.get("content").and_then(|v| v.as_str()).unwrap_or("");
+    // Basename only, safe charset, known extensions.
+    let safe = !filename.is_empty() && filename.len() <= 80
+        && filename.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && !filename.starts_with('.')
+        && [".json", ".md", ".txt"].iter().any(|e| filename.ends_with(e));
+    if !safe {
+        return Err((400, "Invalid export filename.".into()));
+    }
+    let home = std::env::var("HOME").map_err(|_| (500, "No HOME directory.".to_string()))?;
+    let dir = std::path::Path::new(&home).join("Downloads");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| (500, format!("Could not create Downloads: {e}")))?;
+    // Don't clobber: name (2).ext, name (3).ext, ...
+    let (stem, ext) = filename.rsplit_once('.').unwrap();
+    let mut path = dir.join(filename);
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{stem} ({n}).{ext}"));
+        n += 1;
+    }
+    std::fs::write(&path, content)
+        .map_err(|e| (500, format!("Could not write export: {e}")))?;
+    Ok(json!({"ok": true, "path": path.display().to_string()}))
 }
 
 fn graphql(token: &str, query: &str, variables: Value) -> Result<Value, String> {
