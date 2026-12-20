@@ -149,6 +149,32 @@ fn write_state_in(body: &str, dir: &std::path::Path) -> Result<Value, (u16, Stri
         let obj = parsed.as_object_mut()
             .ok_or((400, "State must be a JSON object.".to_string()))?;
         obj.remove("token"); // never persist credentials server-side
+        // Shape validation: only known keys with sane types persist.
+        const KNOWN: &[&str] = &["repos", "source", "overrides", "personal",
+            "customCats", "inbox", "collections", "username", "list",
+            "updated_at", "lastLoad", "sourceKind", "schema_version"];
+        obj.retain(|k, _| KNOWN.contains(&k.as_str()));
+        if let Some(r) = obj.get("repos") {
+            if !r.is_array() { return Err((400, "State repos must be an array.".into())); }
+        }
+        for k in ["overrides", "personal", "inbox"] {
+            if let Some(v) = obj.get(k) {
+                if !v.is_object() { return Err((400, format!("State {k} must be an object."))); }
+            }
+        }
+        for k in ["customCats", "collections"] {
+            if let Some(v) = obj.get(k) {
+                if !v.is_array() { return Err((400, format!("State {k} must be an array."))); }
+            }
+        }
+        // A future updated_at (clock skew / bad client) would 409 every
+        // later write forever — clamp to now.
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64).unwrap_or(0);
+        if let Some(u) = obj.get("updated_at").and_then(|v| v.as_u64()) {
+            if u > now_ms + 60_000 { obj.insert("updated_at".into(), json!(now_ms)); }
+        }
         obj.entry("schema_version").or_insert(json!(1));
         obj.get("updated_at").and_then(|v| v.as_u64())
     };
@@ -2550,8 +2576,8 @@ mod tests {
         assert_eq!(write_state_in(r#"{"repos":[]}"#, &dir).unwrap_err().0, 409);
         assert_eq!(write_state_in(r#"{"repos":[],"updated_at":"300"}"#, &dir).unwrap_err().0, 409);
         // Newer copy wins and leaves the previous good state as .bak.
-        write_state_in(r#"{"repos":[],"updated_at":300,"marker":"new"}"#, &dir).unwrap();
-        assert_eq!(read_state_in(&dir)["marker"], "new");
+        write_state_in(r#"{"repos":[],"updated_at":300,"source":"new"}"#, &dir).unwrap();
+        assert_eq!(read_state_in(&dir)["source"], "new");
         // Corrupt primary (incl. non-object JSON) recovers from .bak.
         std::fs::write(dir.join("state.json"), "[1,2,3]").unwrap();
         let recovered = read_state_in(&dir);

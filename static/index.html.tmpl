@@ -1017,7 +1017,10 @@ async function load(url, opts, commit){
     else if(saved) toast("Loaded " + repos.length + " projects from " + source + ".", true);
     render();
   }catch(e){
-    if(seq === loadSeq){ loadError = e.message; toast(e.message); render(); }
+    if(seq === loadSeq){
+      loadError = e.message; toast(e.message); render();
+      if(window._autoRefresh) store("staryard.lastLoad", String(Date.now() - 23 * 3600e3));
+    }
   }finally{
     if(seq === loadSeq){
       $("results").setAttribute("aria-busy", "false");
@@ -2305,7 +2308,7 @@ adoptServerState().then(() => {
   // quietly in the background so Changes/health are never stale.
   const last = Number(localStorage.getItem("staryard.lastLoad") || 0);
   const user = $("username").value.trim();
-  if(repos.length && user && sourceKind === "stars" && last && Date.now() - last > 864e5){ window._autoRefresh = true; loadStars(); window._autoRefresh = false; }
+  if(user && sourceKind === "stars" && last && Date.now() - last > 864e5){ window._autoRefresh = true; loadStars(); window._autoRefresh = false; }
 });
 </script>
 </body>

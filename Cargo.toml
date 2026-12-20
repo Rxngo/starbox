@@ -1,6 +1,6 @@
 [package]
 name = "staryard"
-version = "2.13.0"
+version = "2.14.0"
 edition = "2021"
 description = "StarYard — your GitHub starred projects, enriched and organized by what they're for"
 license = "MIT"
