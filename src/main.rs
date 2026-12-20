@@ -472,6 +472,8 @@ fn parse_main_args(args: &[String], env_port: Option<&str>) -> Result<MainAction
 }
 
 fn main() {
+    #[cfg(unix)]
+    unsafe { libc_signal_pipe(); }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let env_port = std::env::var("PORT").ok();
     match parse_main_args(&args, env_port.as_deref()) {
@@ -2292,6 +2294,14 @@ fn triaged_count(state: &Value) -> usize {
         .count()
 }
 
+#[cfg(unix)]
+unsafe fn libc_signal_pipe() {
+    // Rust ignores SIGPIPE; restore default so `staryard list | head`
+    // exits quietly instead of panicking on EPIPE.
+    extern "C" { fn signal(signum: i32, handler: usize) -> usize; }
+    signal(13, 0); // SIGPIPE, SIG_DFL
+}
+
 fn cli(cmd: &Command) -> i32 {
     let state = load_state();
     let repos = state_repos(&state);
@@ -2301,7 +2311,12 @@ fn cli(cmd: &Command) -> i32 {
     }
     match cmd {
         Command::Search { query } => {
-            for hit in search_catalog(&state, query, 30) {
+            let hits = search_catalog(&state, query, 30);
+            if hits.is_empty() {
+                eprintln!("No projects match {query:?}.");
+                return 1;
+            }
+            for hit in hits {
                 println!("{}  ★{}  [{}]  {}",
                     hit["full_name"].as_str().unwrap_or(""),
                     hit["stars"].as_u64().unwrap_or(0),
@@ -2311,6 +2326,12 @@ fn cli(cmd: &Command) -> i32 {
             0
         }
         Command::List { category, status, limit } => {
+            if let Some(s) = status {
+                if !["want", "using", "reference", "dead", "none"].contains(&s.as_str()) {
+                    eprintln!("Invalid --status {s:?} (want|using|reference|dead|none).");
+                    return 2;
+                }
+            }
             let query = status.as_deref()
                 .map(|s| format!("status:{s}")).unwrap_or_default();
             for repo in search_refs(&state, &query).into_iter()
