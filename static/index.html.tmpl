@@ -209,6 +209,8 @@
     border:1px solid rgba(229,72,77,.4);color:#f0c4c4;padding:12px 20px;
     border-radius:12px;max-width:min(680px,92vw);font-size:14px;z-index:50;display:none}
   .toast.ok{background:rgba(18,33,26,.88);border-color:rgba(76,195,138,.4);color:#bfe6d2}
+  .toast .toast-action{margin-left:14px;background:none;border:0;color:inherit;
+    font:inherit;font-weight:600;text-decoration:underline;cursor:pointer;padding:0}
   .loading{text-align:center;color:var(--muted);padding:48px;font-size:14px}
   .spin{display:inline-block;width:16px;height:16px;border:2px solid var(--line);
     border-top-color:var(--secondary);border-radius:50%;animation:s .8s linear infinite;
@@ -876,13 +878,36 @@ function ago(iso){
   if(d < 1) return "today"; if(d < 30) return Math.floor(d) + "d ago";
   if(d < 365) return Math.floor(d/30) + "mo ago"; return Math.floor(d/365) + "y ago";
 }
-function toast(msg, ok=false){
-  const t = $("toast"); t.textContent = msg; t.className = "toast" + (ok ? " ok" : "");
-  t.setAttribute("role", ok ? "status" : "alert");
-  t.setAttribute("aria-live", ok ? "polite" : "assertive");
-  t.style.display = "block"; clearTimeout(t._h);
-  t._h = setTimeout(() => t.style.display = "none", ok ? 3500 : 14000);
-  t.onclick = () => t.style.display = "none";
+// Toasts queue instead of overwriting: a truncated-catalog warning must
+// not be clobbered by the fetch-errors toast right behind it.
+const toastQueue = [];
+let toastShowing = false;
+function toast(msg, ok=false, action=null){
+  toastQueue.push({msg, ok, action});
+  if(!toastShowing) nextToast();
+}
+function nextToast(){
+  const item = toastQueue.shift();
+  const t = $("toast");
+  if(!item){ toastShowing = false; t.style.display = "none"; return; }
+  toastShowing = true;
+  t.textContent = item.msg;
+  t.className = "toast" + (item.ok ? " ok" : "");
+  t.setAttribute("role", item.ok ? "status" : "alert");
+  t.setAttribute("aria-live", item.ok ? "polite" : "assertive");
+  t.style.display = "block";
+  clearTimeout(t._h);
+  const advance = () => { clearTimeout(t._h); nextToast(); };
+  if(item.action){
+    const b = document.createElement("button");
+    b.className = "toast-action"; b.textContent = item.action.label;
+    b.onclick = e => { e.stopPropagation(); item.action.fn(); advance(); };
+    t.appendChild(b);
+  }
+  // Queued messages get a shorter slot so the queue drains.
+  const slot = toastQueue.length ? 4000 : (item.ok ? 3500 : 14000);
+  t._h = setTimeout(advance, item.action ? Math.max(slot, 8000) : slot);
+  t.onclick = advance;
 }
 // ---------- Shared modal helper: focus trap, background inert, scroll
 // lock, initial focus, and return-focus that survives re-renders. ----------
@@ -948,6 +973,8 @@ function headers(){
   return h;
 }
 let loadSeq = 0, loadError = null, lastLoadAction = null;
+let loadInFlight = false;
+const pendingQuickAdds = [];
 function showDiff(prev, prevSource){
   const bar = $("diffbar");
   bar.innerHTML = "";
@@ -983,6 +1010,8 @@ function resetFilters(){
   $("healthFilter").value = ""; $("statusFilter").value = "";
 }
 async function load(url, opts, commit){
+  if(loadInFlight){ toast("Already loading — wait for that to finish."); return; }
+  loadInFlight = true;
   const seq = ++loadSeq;
   const hadError = !!loadError;
   loadError = null;
@@ -1023,8 +1052,12 @@ async function load(url, opts, commit){
     }
   }finally{
     if(seq === loadSeq){
+      loadInFlight = false;
       $("results").setAttribute("aria-busy", "false");
       ["loadStars","loadList","loadSample"].forEach(id => $(id).disabled = false);
+      // Quick-adds pasted during the load merge now instead of being
+      // overwritten by the load landing.
+      while(pendingQuickAdds.length) quickAdd(pendingQuickAdds.shift());
     }
   }
 }
@@ -1112,6 +1145,14 @@ const CAT_COLORS = {"AI & ML":"#b18cff","Emulation":"#4cc3ff","Games":"#ff7a93",
   "Automation":"#a5d65a","Productivity":"#ffd166","Other":"#6b7280","Communication":"#5fd0c5","Finance & Business":"#8fd14f","Learning & Lists":"#f2c14e"};
 function render(){
   document.body.classList.toggle("has-catalog", repos.length > 0);
+  // First-run chrome that can't do anything yet is disabled, not live.
+  const noCatalog = !repos.length;
+  ["selectBtn","triageBtn","listsBtn","mdBtn","exportBtn"].forEach(id => {
+    const el = $(id); if(el) el.disabled = noCatalog;
+  });
+  $("search").disabled = noCatalog;
+  $("search").placeholder = noCatalog
+    ? "Load projects to search" : "Search — try lang:rust cat:ai";
   $("viewTitle").textContent = activeCat || "All Projects";
   const focusKey = document.activeElement && document.activeElement.dataset
     ? document.activeElement.dataset.focusKey : null;
@@ -1183,7 +1224,7 @@ function render(){
     ? "<b>" + shown.length + "</b> of <b>" + repos.length + "</b> projects" +
       (source ? " · " + esc(source) : "") +
       " · " + repos.filter(r => persOf(r).status).length + " triaged"
-    : "No catalog loaded yet";
+    : (source ? "<b>0</b> projects · " + esc(source) : "No catalog loaded yet");
 
   renderRediscover();
   const errorBanner = loadError
@@ -1201,6 +1242,18 @@ function render(){
           ? '<p style="margin-top:20px"><button class="btn" id="retryLoad">Retry</button></p>'
           : "") + "</div>";
       wireLoadError(); restoreFocus();
+      return;
+    }
+    if(source){
+      // Loaded successfully, just empty — not the first-run pitch.
+      $("results").innerHTML = '<div class="empty"><div class="glyph"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.9 6.2 6.8.8-5 4.7 1.3 6.7L12 17.6l-6 3.3 1.3-6.7-5-4.7 6.8-.8z"/></svg></div>' +
+        "<h2>No projects in " + esc(source) + " yet</h2>" +
+        "<p>That source loaded fine — it just has nothing in it. " +
+        (sourceKind === "stars"
+          ? "Star something on GitHub and refresh, or load a different username."
+          : "Paste a list of repos in the sidebar, or load your stars.") +
+        "</p></div>";
+      restoreFocus();
       return;
     }
     $("results").innerHTML = '<div class="empty"><div class="glyph"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.9 6.2 6.8.8-5 4.7 1.3 6.7L12 17.6l-6 3.3 1.3-6.7-5-4.7 6.8-.8z"/></svg></div>' +
@@ -1247,10 +1300,25 @@ function render(){
   if(sm) sm.onclick = () => { window._renderCap = cap + 240; render(); };
   document.querySelectorAll("[data-override]").forEach(sel => sel.onchange = () => {
     const key = sel.dataset.override;
+    const prev = overrides[key], prevName = sel.dataset.name ? overrides[sel.dataset.name] : undefined;
     if(sel.value) overrides[key] = sel.value; else delete overrides[key];
     if(sel.dataset.name) delete overrides[sel.dataset.name];
     store("staryard.overrides", JSON.stringify(overrides));
     render();
+    toast(sel.dataset.name + (sel.value
+        ? " moved to " + sel.value + "."
+        : " back to its auto category."), true, {
+      label: "Undo",
+      fn: () => {
+        if(prev === undefined) delete overrides[key]; else overrides[key] = prev;
+        if(sel.dataset.name){
+          if(prevName === undefined) delete overrides[sel.dataset.name];
+          else overrides[sel.dataset.name] = prevName;
+        }
+        store("staryard.overrides", JSON.stringify(overrides));
+        render();
+      },
+    });
   });
   document.querySelectorAll(".topic").forEach(t => t.onclick = e => {
     e.stopPropagation();
@@ -1338,7 +1406,15 @@ async function openDrawer(fullName){
     '<textarea id="dNote" placeholder="What it is for, what to try, what it replaces…">' + esc(pers.note || "") + "</textarea>" +
     '<div id="drawerDetail"><div class="loading"><span class="spin"></span>Loading README and latest release…</div></div>';
   $("dUnstar").onclick = async () => { await unstarRepos([r]);
-    if(!repos.includes(r)) closeDrawer(); };
+    if(!repos.includes(r)){
+      // Repo is gone: suppress the close-flush so it doesn't recreate a
+      // personal entry for a project no longer in the catalog.
+      flushDrawerSave = null;
+      delete personal[keyOf(r)];
+      if(r.full_name !== keyOf(r)) delete personal[r.full_name];
+      store("staryard.personal", JSON.stringify(personal));
+      closeDrawer();
+    } };
   d.classList.add("on"); d.setAttribute("aria-hidden", "false"); d.removeAttribute("inert");
   $("overlay").classList.add("on");
   syncModalChrome();
@@ -1868,14 +1944,27 @@ function renderChangesBadge(){
   badge.hidden = !n;
   badge.textContent = n;
 }
+let releaseCapNoted = false;
 async function checkReleases(){
-  const targets = repos.filter(r => ["want","using"].includes(persOf(r).status)).slice(0, 60);
+  const all = repos.filter(r => ["want","using"].includes(persOf(r).status));
+  const targets = all.slice(0, 60);
   if(!targets.length) return;
+  if(all.length > 60 && !releaseCapNoted){
+    releaseCapNoted = true;
+    toast("Release checks cover your first 60 Want/Using projects (" +
+      all.length + " tracked).");
+  }
   try{
     const res = await fetch("/api/releases", {method: "POST", headers: headers(),
       body: JSON.stringify({repos: targets.map(r => r.full_name)})});
     const data = await res.json();
-    if(!res.ok || !Array.isArray(data.releases)) return;
+    if(!res.ok || !Array.isArray(data.releases)){
+      if(data && data.error) toast("Release check failed: " + data.error);
+      return;
+    }
+    const failed = data.releases.filter(r => r.error);
+    if(failed.length)
+      toast("Release check hit " + failed.length + " error(s): " + failed[0].error);
     let changed = false;
     for(const rel of data.releases){
       if(!rel.tag) continue;
@@ -1950,6 +2039,8 @@ function renderCollections(){
     window._renderCap = 120; render();
   });
   box.querySelectorAll("[data-delcollection]").forEach(b => b.onclick = () => {
+    const c = collections[Number(b.dataset.delcollection)];
+    if(c && !confirm('Delete collection "' + c.name + '"?')) return;
     const gone = collections.splice(Number(b.dataset.delcollection), 1)[0];
     if(gone && activeCollection === gone.query) activeCollection = null;
     store("staryard.collections", JSON.stringify(collections));
@@ -2049,7 +2140,10 @@ function openCompare(list){
     '<div style="display:flex;align-items:center;gap:8px"><h2>Compare</h2>' +
     '<span style="flex:1"></span><button class="btn ghost small" id="inboxClose">Close</button></div>' +
     '<table class="compare-table"><tr><th></th>' +
-    list.map(r => "<th>" + esc(r.name) + "</th>").join("") + "</tr>" +
+    list.map(r => "<th>" + (r.html_url
+      ? '<a href="' + esc(r.html_url) + '" target="_blank" rel="noopener">' +
+        esc(r.name) + " ↗</a>"
+      : esc(r.name)) + "</th>").join("") + "</tr>" +
     rows.map(([label, vals, fmtFn]) => {
       const marks = best(vals);
       return "<tr><th>" + label + "</th>" + vals.map((v, i) =>
@@ -2258,6 +2352,11 @@ document.addEventListener("keydown", e => {
 
 // ---------- Quick-add / merge ----------
 async function quickAdd(ref){
+  if(loadInFlight){
+    pendingQuickAdds.push(ref);
+    toast("Queued — will add after the current load finishes.", true);
+    return;
+  }
   try{
     const res = await fetch("/api/enrich", {method: "POST", headers: headers(),
       body: JSON.stringify({repos: [ref]})});
@@ -2304,6 +2403,7 @@ window.addEventListener("storage", e => {
 });
 render();
 adoptServerState().then(() => {
+  checkReleases();
   // Auto-refresh: catalog older than 24h with a known username refreshes
   // quietly in the background so Changes/health are never stale.
   const last = Number(localStorage.getItem("staryard.lastLoad") || 0);
