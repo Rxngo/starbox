@@ -1603,8 +1603,12 @@ $("newCatAdd").onclick = addCategory;
 $("newCatName").addEventListener("keydown", e => { if(e.key === "Enter") addCategory(); });
 
 let oauthTimer = null;
+let oauthGen = 0;
 $("oauthBtn").onclick = async () => {
   const hint = $("oauthHint");
+  const gen = ++oauthGen;
+  $("oauthBtn").disabled = true;
+  clearTimeout(oauthTimer);
   try{
     const res = await fetch("/api/oauth/start", {method: "POST"});
     const data = await res.json();
@@ -1617,30 +1621,34 @@ $("oauthBtn").onclick = async () => {
       '<span class="oauthcode">' + esc(data.user_code) + "</span><br>Waiting for approval…";
     const deadline = Date.now() + (data.expires_in || 900) * 1000;
     let interval = Math.max(5, data.interval || 5);
-    clearTimeout(oauthTimer);
     const poll = async () => {
-      if(Date.now() > deadline){ hint.textContent = "Code expired — try Connect again."; return; }
+      if(gen !== oauthGen) return;
+      if(Date.now() > deadline){ hint.textContent = "Code expired — try Connect again.";
+        $("oauthBtn").disabled = false; return; }
       try{
         const r = await fetch("/api/oauth/poll", {method: "POST",
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({device_code: data.device_code})});
         const d = await r.json();
+        if(gen !== oauthGen) return;
+        if(d.error){ hint.textContent = d.error; $("oauthBtn").disabled = false; return; }
         if(d.status === "ok"){
           clearTimeout(tokenTimer);
           $("token").value = d.token;
           store("staryard.token", d.token);
           hint.textContent = "Connected — token saved in this browser.";
+          $("oauthBtn").disabled = false;
           toast("GitHub connected. Rate limit is now 5,000/hr.", true);
           return;
         }
-        if(d.status === "denied"){ hint.textContent = "Connection denied on GitHub."; return; }
-        if(d.status === "expired"){ hint.textContent = "Code expired — try Connect again."; return; }
+        if(d.status === "denied"){ hint.textContent = "Connection denied on GitHub."; $("oauthBtn").disabled = false; return; }
+        if(d.status === "expired"){ hint.textContent = "Code expired — try Connect again."; $("oauthBtn").disabled = false; return; }
         if(d.status === "slow_down") interval = Math.max(interval + 5, d.interval || 10);
       }catch(e){ /* keep polling */ }
       oauthTimer = setTimeout(poll, interval * 1000);
     };
     oauthTimer = setTimeout(poll, interval * 1000);
-  }catch(e){ hint.textContent = e.message; }
+  }catch(e){ hint.textContent = e.message; $("oauthBtn").disabled = false; }
 };
 
 // ---------- Bulk actions ----------
@@ -1671,6 +1679,9 @@ function announceSelected(){
 }
 function renderBulkbar(){
   const bar = $("bulkbar");
+  const prevTag = $("bulkTag");
+  const savedTag = prevTag ? prevTag.value : "";
+  const tagFocused = prevTag && document.activeElement === prevTag;
   announceSelected();
   if(!selecting){
     bar.className = "bulkbar"; bar.innerHTML = "";
@@ -1716,6 +1727,10 @@ function renderBulkbar(){
     toast(selected.size + " set to " + STATUSES[e.target.value] + ".", true);
     render();
   };
+  if(savedTag && $("bulkTag")){ $("bulkTag").value = savedTag;
+    if(tagFocused) $("bulkTag").focus({preventScroll: true}); }
+  $("bulkTag").addEventListener("keydown", e => {
+    if(e.key === "Enter"){ e.preventDefault(); $("bulkTagBtn").click(); } });
   $("bulkTagBtn").onclick = () => {
     const tag = $("bulkTag").value.trim();
     if(!tag) return;
@@ -1856,7 +1871,12 @@ function openInbox(opts = {}){
     renderChangesBadge(); openInbox({focus: "#inboxReadAll"});
   };
   box.querySelectorAll("[data-inbox-repo]").forEach(b => b.onclick = () => {
-    closeInbox(); openDrawer(b.dataset.inboxRepo);
+    inbox.entries.forEach(e => { if(e.repo === b.dataset.inboxRepo) e.read = true; });
+    store("staryard.inbox", JSON.stringify(inbox));
+    renderChangesBadge();
+    closeInbox();
+    if(repos.some(r => r.full_name === b.dataset.inboxRepo)) openDrawer(b.dataset.inboxRepo);
+    else toast(b.dataset.inboxRepo + " is no longer in your catalog.");
   });
   box.onclick = e => { if(e.target === box) closeInbox(); };
   openModal(box, "Changes", {focus: opts.focus || "#inboxClose"});
@@ -1995,13 +2015,14 @@ function openCompare(list){
 }
 
 // ---------- Triage mode ----------
-let triageQueue = [], triageIdx = 0, triageDone = 0;
+let triageQueue = [], triageIdx = 0, triageDoneSet = new Set();
+const triageDoneCount = () => triageDoneSet.size;
 function openTriage(){
   triageQueue = repos.filter(r => !persOf(r).status)
     .sort((a,b) => (b.starred_at || "").localeCompare(a.starred_at || ""));
   if(!triageQueue.length)
     return toast(repos.length ? "Everything has a status. Triage complete." : "Load some projects first.", !!repos.length);
-  triageIdx = 0; triageDone = 0;
+  triageIdx = 0; triageDoneSet = new Set();
   renderTriage();
   openModal($("triage"), "Triage queue", {focus: ".triage-card"});
 }
@@ -2009,7 +2030,8 @@ function closeTriage(){
   closeModal($("triage"));
   hayCache = new WeakMap();
   render();
-  if(triageDone) toast("Triaged " + triageDone + " project" + (triageDone === 1 ? "" : "s") + ".", true);
+  const n = triageDoneCount();
+  if(n) toast("Triaged " + n + " project" + (n === 1 ? "" : "s") + ".", true);
 }
 function triageSet(status){
   const r = triageQueue[triageIdx];
@@ -2017,7 +2039,8 @@ function triageSet(status){
   const entry = {...(personal[keyOf(r)] || {}), status};
   personal[keyOf(r)] = entry;
   store("staryard.personal", JSON.stringify(personal));
-  triageDone++;
+  triageDoneSet.add(keyOf(r));
+  hayCache = new WeakMap();
   triageIdx++;
   renderTriage();
 }
@@ -2026,8 +2049,10 @@ function renderTriage(){
   const total = triageQueue.length;
   if(triageIdx >= total){
     box.innerHTML = '<div class="triage-card" tabindex="-1"><h2>Queue clear</h2>' +
-      '<p class="desc-full">You triaged ' + triageDone + " of " + total +
-      ' projects. Everything left already had a status.</p>' +
+      '<p class="desc-full">You triaged ' + triageDoneCount() + " of " + total +
+      " projects" + (triageDoneCount() < total
+        ? "; " + (total - triageDoneCount()) + " skipped — they'll be back next triage."
+        : ".") + "</p>" +
       '<div class="actions"><button class="btn" id="triageClose">Done</button></div></div>';
     $("triageClose").onclick = closeTriage;
     refocusTriageCard();

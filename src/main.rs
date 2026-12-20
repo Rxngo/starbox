@@ -717,6 +717,18 @@ thread_local! {
     static FORCE_REVALIDATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+fn github_error_message(resp: &mut ureq::http::Response<ureq::Body>, code: u16) -> String {
+    // Surface GitHub's own message (SSO enforcement, validation, abuse…)
+    // instead of a bare status code.
+    match resp.body_mut().read_json::<Value>() {
+        Ok(v) => match v.get("message").and_then(|m| m.as_str()) {
+            Some(m) if !m.is_empty() => format!("GitHub: {m} (HTTP {code})"),
+            _ => format!("GitHub API error {code}."),
+        },
+        Err(_) => format!("GitHub API error {code}."),
+    }
+}
+
 fn github_get(url: &str, token: Option<&str>, star_json: bool) -> Result<Value, (u16, String)> {
     let agent = agent();
     let key = etag_key(url, token);
@@ -797,7 +809,16 @@ fn github_get(url: &str, token: Option<&str>, star_json: bool) -> Result<Value, 
                 .unwrap_or_default();
             format!("GitHub API rate limit hit.{reset} Add a free GitHub token in the UI (Settings \u{2192} Developer settings \u{2192} Personal access tokens, no scopes needed for public data) to raise it from 60 to 5,000 requests/hour.")
         }
-        _ => format!("GitHub API error {code}."),
+        403 | 429 => {
+            // Secondary rate limit or abuse detection: retry-after present.
+            let retry = resp.headers().get("retry-after")
+                .and_then(|v| v.to_str().ok()).map(String::from);
+            match retry {
+                Some(secs) => format!("GitHub rate limit hit (secondary). Retry in about {secs} second(s), or add a token."),
+                None => github_error_message(&mut resp, code),
+            }
+        }
+        _ => github_error_message(&mut resp, code),
     };
     Err((code, msg))
 }
