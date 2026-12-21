@@ -665,7 +665,7 @@ const SAMPLE = ["ollama/ollama","openai/whisper","dolphin-emu/dolphin","RPCS3/rp
   "syncthing/syncthing","godotengine/godot","facebook/react","microsoft/vscode",
   "postgres/postgres","localsend/localsend","ventoy/Ventoy","KDE/kdeconnect-kde"];
 
-let repos = [], source = "", activeCat = "", activeCollection = null, lastFilterKey = null;
+let repos = [], source = "", activeCat = "", activeCollection = null, lastFilterKey = null, shownRepos = [];
 function readJSON(key, fallback){
   try{
     const v = JSON.parse(localStorage.getItem(key) || "null");
@@ -681,10 +681,15 @@ const SYNC_KEYS = new Set(["staryard.repos","staryard.source","staryard.override
   "staryard.lastLoad","staryard.sourceKind"]);
 let sourceKind = localStorage.getItem("staryard.sourceKind") || "";
 let syncTimer = null, adoptingServerState = false;
+// Search text and collection counts depend on the catalog and the personal
+// layer; any save of those keys drops both caches.
+const DATA_KEYS = new Set(["staryard.repos","staryard.overrides","staryard.personal","staryard.customCats"]);
+let hayCache = new WeakMap(), countCache = new Map(), countDay = 0;
 function store(key, value){
   let ok = true;
   try{ localStorage.setItem(key, value); }
   catch(e){ ok = false; }
+  if(DATA_KEYS.has(key)){ hayCache = new WeakMap(); countCache = new Map(); }
   if(SYNC_KEYS.has(key) && !adoptingServerState) scheduleSync();
   if(!ok && key !== "staryard.repos")
     toast("Browser storage is full — saving to ~/.staryard instead.");
@@ -824,7 +829,6 @@ function migrateKeys(){
     store("staryard.overrides", JSON.stringify(overrides));
   }
 }
-let hayCache = new WeakMap();
 function haystack(r){
   let h = hayCache.get(r);
   if(!h){
@@ -1110,7 +1114,10 @@ function renderRediscover(){
       ' <span class="cat-name">· ' + esc(catOf(r)) + "</span></div>" +
       '<div class="desc2">' + esc(r.description || "") + "</div></button>").join("") +
     "</div></div>";
-  box.querySelectorAll("[data-open]").forEach(b => b.onclick = () => openDrawer(b.dataset.open));
+  box.querySelectorAll("[data-open]").forEach(b => b.onclick = e => {
+    if(selecting) togglePick(b.dataset.open, e.shiftKey);
+    else openDrawer(b.dataset.open);
+  });
 }
 function migrateKeysSoon(){ setTimeout(migrateKeys, 0); }
 function appendSearch(term){
@@ -1121,6 +1128,222 @@ function appendSearch(term){
   window._renderCap = 120;
   render();
 }
+// Each region of the page redraws only when its own inputs change.
+let sidebarSig = "", sidebarCats = [], langSig = null, colsSig = "";
+function renderSidebar(){
+  const counts = {};
+  customCats.forEach(c => counts[c] = counts[c] || 0);
+  repos.forEach(r => counts[catOf(r)] = (counts[catOf(r)] || 0) + 1);
+  const cats = allCats().filter(c => counts[c] || customCats.includes(c));
+  const sig = repos.length + "\u0001" + cats.map(c => c + "\u0002" + (counts[c] || 0)).join("\u0003");
+  if(sig !== sidebarSig){
+    sidebarSig = sig; sidebarCats = cats;
+    $("cats").innerHTML =
+      '<button class="cat' + (activeCat === "" ? " on" : "") + '" data-cat="" data-focus-key="cat:" aria-pressed="' + (activeCat === "") + '"><span class="catname">All Projects</span><span class="n">' + repos.length + "</span></button>" +
+      cats.map(c => '<div class="catwrap"><button class="cat' + (activeCat === c ? " on" : "") +
+        '" data-cat="' + esc(c) + '" data-focus-key="cat:' + esc(c) + '" aria-pressed="' +
+        (activeCat === c) + '"><span class="catname">' + esc(c) + '</span><span class="n">' + (counts[c] || 0) + "</span></button>" +
+        (customCats.includes(c)
+          ? '<button class="catdel" data-delcat="' + esc(c) + '" title="Delete category (projects revert to auto)" aria-label="Delete ' + esc(c) + '">' + ICON_X + '</button>'
+          : "") + "</div>").join("");
+    $("sharebar").innerHTML = cats.map(c =>
+      '<span class="' + (c === activeCat ? "lead" : "") +
+      '" style="flex:' + (counts[c] || 0) + '" title="' + esc(c) + ": " + (counts[c] || 0) + '"></span>').join("");
+  }
+  $("sharebar").style.display = repos.length ? "flex" : "none";
+  syncSidebarActive();
+}
+function syncSidebarActive(){
+  document.querySelectorAll("#cats .cat").forEach(b => {
+    const on = b.dataset.cat === activeCat;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", on);
+  });
+  const spans = $("sharebar").children;
+  for(let i = 0; i < spans.length; i++)
+    spans[i].classList.toggle("lead", sidebarCats[i] === activeCat);
+}
+function renderLangFilter(){
+  const langSel = $("langFilter"), curLang = langSel.value;
+  const langs = [...new Set(repos.map(r => r.language).filter(Boolean))].sort();
+  const sig = langs.join("\u0001");
+  if(sig === langSig) return;
+  langSig = sig;
+  langSel.innerHTML = '<option value="">All Languages</option>' +
+    langs.map(l => '<option' + (l === curLang ? " selected" : "") + ">" + esc(l) + "</option>").join("");
+}
+function renderStats(shownCount){
+  $("stats").innerHTML = repos.length
+    ? "<b>" + shownCount + "</b> of <b>" + repos.length + "</b> projects" +
+      (source ? " · " + esc(source) : "") +
+      " · " + repos.filter(r => persOf(r).status).length + " triaged"
+    : (source ? "<b>0</b> projects · " + esc(source) : "No catalog loaded yet");
+}
+// Show More adds only the next batch to the existing grid.
+function showMore(){
+  const cap = window._renderCap || 120;
+  const grid = $("results").querySelector(".grid");
+  if(!grid) return render();
+  const next = Math.min(cap + 240, shownRepos.length);
+  if(next > cap)
+    grid.insertAdjacentHTML("beforeend", shownRepos.slice(cap, next).map(card).join(""));
+  window._renderCap = cap + 240;
+  const sm = $("showMore");
+  if(shownRepos.length > next){
+    if(sm) sm.textContent = "Show More (" + (shownRepos.length - next) + " remaining)";
+  } else if(sm) sm.remove();
+}
+// Replace one card in place; keeps focus if it was inside the card.
+function updateCardDom(r){
+  const grid = $("results") && $("results").querySelector(".grid");
+  if(!grid) return false;
+  const sel = '.card[data-repo="' + CSS.escape(r.full_name) + '"]';
+  const old = grid.querySelector(sel);
+  if(!old) return false;
+  const active = document.activeElement;
+  const key = active && old.contains(active) && active.dataset ? active.dataset.focusKey : null;
+  old.outerHTML = card(r);
+  if(key){
+    const fresh = grid.querySelector(sel);
+    const el = fresh && fresh.querySelector('[data-focus-key="' + CSS.escape(key) + '"]');
+    if(el) el.focus({preventScroll: true});
+  }
+  return true;
+}
+// True when the active search depends on the fields that changed: plain
+// words and phrases search the haystack (category, note, tags); operators
+// only matter for the field they name.
+function queryUsesFields(kind){
+  const q = $("search").value.trim().toLowerCase();
+  if(!q) return false;
+  const changed = k => kind.includes(k);
+  for(const raw of queryTokens(q)){
+    const t = raw.startsWith("-") && raw.length > 1 ? raw.slice(1) : raw;
+    if(t.startsWith('"')){
+      if(changed("cat") || changed("note") || changed("tag")) return true;
+      continue;
+    }
+    const m = t.match(/^([a-z]+):(.+)$/);
+    if(!m){
+      if(changed("cat") || changed("note") || changed("tag")) return true;
+      continue;
+    }
+    const op = m[1], v = m[2];
+    if(op === "cat" && changed("cat")) return true;
+    if(op === "status" && changed("status")) return true;
+    if(op === "tag" && changed("tag")) return true;
+    if(op === "is" && v === "uncertain" && changed("cat")) return true;
+    if((op === "has" || op === "no") && changed(v) &&
+       (v === "note" || v === "status" || v === "tag")) return true;
+  }
+  return false;
+}
+// After a note/tag/status/category edit, patch only the cards involved when
+// the current search and filters cannot gain or lose matches; otherwise
+// redraw the result list as before. Big batches redraw once: replacing
+// dozens of cards one by one is slower than rebuilding the grid.
+function refreshCards(list, kind){
+  if(!list.length) return;
+  if(list.length > 24 || queryUsesFields(kind) ||
+     (kind.includes("cat") && activeCat) ||
+     (kind.includes("status") && $("statusFilter").value)){
+    render(); return;
+  }
+  for(const r of list) updateCardDom(r);
+  if(kind.includes("cat")) renderSidebar();
+  renderCollections();
+  renderBulkbar();
+  if(kind.includes("status")) renderStats(shownRepos.length);
+  renderRediscover();
+}
+function syncCardPick(c){
+  const on = selected.has(c.dataset.repo);
+  c.classList.toggle("picked", on);
+  const pick = c.querySelector(".pick"); if(pick) pick.innerHTML = on ? ICON_CHECK : "";
+  const b = c.querySelector(".name");
+  if(b){
+    if(selecting) b.setAttribute("aria-pressed", on);
+    else b.removeAttribute("aria-pressed");
+  }
+}
+function syncAllPicks(){ document.querySelectorAll("#results .card").forEach(syncCardPick); }
+function onOverrideChange(sel){
+  const key = sel.dataset.override;
+  const prev = overrides[key], prevName = sel.dataset.name ? overrides[sel.dataset.name] : undefined;
+  if(sel.value) overrides[key] = sel.value; else delete overrides[key];
+  if(sel.dataset.name) delete overrides[sel.dataset.name];
+  store("staryard.overrides", JSON.stringify(overrides));
+  const r = repos.find(x => x.full_name === sel.dataset.name);
+  if(r) refreshCards([r], "cat"); else render();
+  toast(sel.dataset.name + (sel.value
+      ? " moved to " + sel.value + "."
+      : " back to its auto category."), true, {
+    label: "Undo",
+    fn: () => {
+      if(prev === undefined) delete overrides[key]; else overrides[key] = prev;
+      if(sel.dataset.name){
+        if(prevName === undefined) delete overrides[sel.dataset.name];
+        else overrides[sel.dataset.name] = prevName;
+      }
+      store("staryard.overrides", JSON.stringify(overrides));
+      if(r) refreshCards([r], "cat"); else render();
+    },
+  });
+}
+// Card controls and sidebar categories use one listener each, so appended
+// cards and rebuilt cards need no per-element wiring.
+$("cats").addEventListener("click", e => {
+  const del = e.target.closest("[data-delcat]");
+  if(del){
+    const name = del.dataset.delcat;
+    customCats = customCats.filter(c => c !== name);
+    for(const k of Object.keys(overrides)) if(overrides[k] === name) delete overrides[k];
+    if(activeCat === name) activeCat = "";
+    store("staryard.customCats", JSON.stringify(customCats));
+    store("staryard.overrides", JSON.stringify(overrides));
+    render(); toast('Category "' + name + '" deleted; its projects reverted to auto.', true);
+    return;
+  }
+  const b = e.target.closest(".cat");
+  if(!b) return;
+  activeCat = b.dataset.cat; activeCollection = null;
+  window._renderCap = 120; render();
+});
+$("results").addEventListener("click", e => {
+  const topic = e.target.closest(".topic");
+  if(topic){
+    if(selecting){ const c = topic.closest(".card"); if(c) togglePick(c.dataset.repo, e.shiftKey); }
+    else appendSearch("topic:" + topic.dataset.topic);
+    return;
+  }
+  const ptag = e.target.closest("[data-ptag]");
+  if(ptag){
+    if(selecting){ const c = ptag.closest(".card"); if(c) togglePick(c.dataset.repo, e.shiftKey); }
+    else appendSearch("tag:" + ptag.dataset.ptag.toLowerCase().replace(/\s+/g, "-"));
+    return;
+  }
+  const open = e.target.closest("[data-open]");
+  if(open){
+    if(selecting) togglePick(open.dataset.open, e.shiftKey);
+    else openDrawer(open.dataset.open);
+    return;
+  }
+  const cardEl = e.target.closest(".card");
+  if(!cardEl) return;
+  if(selecting){
+    if(e.target.closest("select")) return;
+    if(e.target.closest("a")) e.preventDefault();
+    togglePick(cardEl.dataset.repo, e.shiftKey);
+    return;
+  }
+  if(e.target.closest("a,select,button")) return;
+  if(window.getSelection && window.getSelection().toString()) return;
+  openDrawer(cardEl.dataset.repo);
+});
+$("results").addEventListener("change", e => {
+  const sel = e.target.closest ? e.target.closest("select[data-override]") : null;
+  if(sel) onOverrideChange(sel);
+});
 function render(){
   document.body.classList.toggle("has-catalog", repos.length > 0);
   // First-run chrome that can't do anything yet is disabled, not live.
@@ -1140,40 +1363,9 @@ function render(){
       '[data-focus-key="' + CSS.escape(focusKey) + '"]');
     if(el) el.focus({preventScroll: true});
   };
-  const counts = {};
-  customCats.forEach(c => counts[c] = counts[c] || 0);
-  repos.forEach(r => counts[catOf(r)] = (counts[catOf(r)] || 0) + 1);
-  const cats = allCats().filter(c => counts[c] || customCats.includes(c));
-  $("cats").innerHTML =
-    '<button class="cat' + (activeCat === "" ? " on" : "") + '" data-cat="" data-focus-key="cat:" aria-pressed="' + (activeCat === "") + '"><span class="catname">All Projects</span><span class="n">' + repos.length + "</span></button>" +
-    cats.map(c => '<div class="catwrap"><button class="cat' + (activeCat === c ? " on" : "") +
-      '" data-cat="' + esc(c) + '" data-focus-key="cat:' + esc(c) + '" aria-pressed="' +
-      (activeCat === c) + '"><span class="catname">' + esc(c) + '</span><span class="n">' + (counts[c] || 0) + "</span></button>" +
-      (customCats.includes(c)
-        ? '<button class="catdel" data-delcat="' + esc(c) + '" title="Delete category (projects revert to auto)" aria-label="Delete ' + esc(c) + '">' + ICON_X + '</button>'
-        : "") + "</div>").join("");
-  $("sharebar").innerHTML = cats.map(c =>
-    '<span class="' + (c === activeCat ? "lead" : "") +
-    '" style="flex:' + (counts[c] || 0) + '" title="' + esc(c) + ": " + (counts[c] || 0) + '"></span>').join("");
-  $("sharebar").style.display = repos.length ? "flex" : "none";
-  document.querySelectorAll(".cat").forEach(b => b.onclick = () => {
-    activeCat = b.dataset.cat; activeCollection = null;
-    window._renderCap = 120; render();
-  });
-  document.querySelectorAll("[data-delcat]").forEach(b => b.onclick = () => {
-    const name = b.dataset.delcat;
-    customCats = customCats.filter(c => c !== name);
-    for(const k of Object.keys(overrides)) if(overrides[k] === name) delete overrides[k];
-    if(activeCat === name) activeCat = "";
-    store("staryard.customCats", JSON.stringify(customCats));
-    store("staryard.overrides", JSON.stringify(overrides));
-    render(); toast('Category "' + name + '" deleted; its projects reverted to auto.', true);
-  });
-
-  const langSel = $("langFilter"), curLang = langSel.value;
-  const langs = [...new Set(repos.map(r => r.language).filter(Boolean))].sort();
-  langSel.innerHTML = '<option value="">All Languages</option>' +
-    langs.map(l => '<option' + (l === curLang ? " selected" : "") + ">" + esc(l) + "</option>").join("");
+  renderSidebar();
+  renderLangFilter();
+  const langSel = $("langFilter");
 
   const healthSel = $("healthFilter").value, statusSel = $("statusFilter").value;
   const query = $("search").value;
@@ -1206,11 +1398,7 @@ function render(){
     for(const n of [...selected]) if(!names.has(n)) selected.delete(n);
     renderBulkbar();
   }
-  $("stats").innerHTML = repos.length
-    ? "<b>" + shown.length + "</b> of <b>" + repos.length + "</b> projects" +
-      (source ? " · " + esc(source) : "") +
-      " · " + repos.filter(r => persOf(r).status).length + " triaged"
-    : (source ? "<b>0</b> projects · " + esc(source) : "No catalog loaded yet");
+  renderStats(shown.length);
 
   renderRediscover();
   const errorBanner = loadError
@@ -1220,6 +1408,7 @@ function render(){
       '<button class="btn ghost small" id="dismissLoadError">Dismiss</button></div>'
     : "";
   if(!repos.length){
+    shownRepos = [];
     if(loadError){
       $("results").innerHTML = '<div class="empty"><div class="glyph">' +
         '<img src="/logo.svg" alt=""></div>' +
@@ -1252,6 +1441,7 @@ function render(){
     return;
   }
   if(!shown.length){
+    shownRepos = [];
     const activeFilters = [];
     if(query.trim()) activeFilters.push('search "' + query.trim() + '"');
     if(activeCat) activeFilters.push("category " + activeCat);
@@ -1275,6 +1465,7 @@ function render(){
     return;
   }
   const cap = window._renderCap || 120;
+  shownRepos = shown;
   $("results").innerHTML = errorBanner +
     '<div class="grid' + (viewMode === "list" ? " list" : "") + '">' +
     shown.slice(0, cap).map(card).join("") + "</div>" +
@@ -1283,54 +1474,7 @@ function render(){
         (shown.length - cap) + " remaining)</button>"
       : "");
   const sm = $("showMore");
-  if(sm) sm.onclick = () => { window._renderCap = cap + 240; render(); };
-  document.querySelectorAll("[data-override]").forEach(sel => sel.onchange = () => {
-    const key = sel.dataset.override;
-    const prev = overrides[key], prevName = sel.dataset.name ? overrides[sel.dataset.name] : undefined;
-    if(sel.value) overrides[key] = sel.value; else delete overrides[key];
-    if(sel.dataset.name) delete overrides[sel.dataset.name];
-    store("staryard.overrides", JSON.stringify(overrides));
-    render();
-    toast(sel.dataset.name + (sel.value
-        ? " moved to " + sel.value + "."
-        : " back to its auto category."), true, {
-      label: "Undo",
-      fn: () => {
-        if(prev === undefined) delete overrides[key]; else overrides[key] = prev;
-        if(sel.dataset.name){
-          if(prevName === undefined) delete overrides[sel.dataset.name];
-          else overrides[sel.dataset.name] = prevName;
-        }
-        store("staryard.overrides", JSON.stringify(overrides));
-        render();
-      },
-    });
-  });
-  document.querySelectorAll(".topic").forEach(t => t.onclick = e => {
-    e.stopPropagation();
-    if(selecting){ const card = t.closest(".card"); if(card) togglePick(card.dataset.repo, e.shiftKey); return; }
-    appendSearch("topic:" + t.dataset.topic);
-  });
-  document.querySelectorAll("[data-ptag]").forEach(t => t.onclick = e => {
-    e.stopPropagation();
-    if(selecting){ const card = t.closest(".card"); if(card) togglePick(card.dataset.repo, e.shiftKey); return; }
-    appendSearch("tag:" + t.dataset.ptag.toLowerCase().replace(/\s+/g, "-"));
-  });
-  document.querySelectorAll(".card").forEach(c => c.onclick = e => {
-    if(selecting){
-      if(e.target.closest("select")) return;
-      if(e.target.closest("a")) e.preventDefault();
-      togglePick(c.dataset.repo, e.shiftKey);
-      return;
-    }
-    if(e.target.closest("a,select,button")) return;
-    if(window.getSelection && window.getSelection().toString()) return;
-    openDrawer(c.dataset.repo);
-  });
-  document.querySelectorAll("[data-open]").forEach(b => b.onclick = e => {
-    if(selecting){ e.stopPropagation(); togglePick(b.dataset.open, e.shiftKey); }
-    else openDrawer(b.dataset.open);
-  });
+  if(sm) sm.onclick = showMore;
   wireLoadError();
   restoreFocus();
 }
@@ -1421,7 +1565,6 @@ async function openDrawer(fullName){
     if(store("staryard.personal", JSON.stringify(personal))){
       const el = $("savedNote"); if(el) el.textContent = "saved";
     }
-    hayCache = new WeakMap();
   };
   flushDrawerSave = () => { clearTimeout(saveTimer); if($("dNote")) save(); };
   ["dStatus","dTags","dNote"].forEach(id => $(id).addEventListener("input", () => {
@@ -1470,6 +1613,7 @@ async function openDrawer(fullName){
   }
 }
 function closeDrawer(){
+  const r = drawerRepo;
   if(flushDrawerSave) flushDrawerSave();
   flushDrawerSave = null;
   drawerRepo = null;
@@ -1478,7 +1622,7 @@ function closeDrawer(){
   d.setAttribute("aria-hidden", "true");
   d.setAttribute("inert", "");
   $("overlay").classList.remove("on");
-  render();
+  if(r && repos.includes(r)) refreshCards([r], "status note tag");
   syncModalChrome();
   const target = (drawerReturnKey &&
       document.querySelector('[data-focus-key="' + CSS.escape(drawerReturnKey) + '"]')) ||
@@ -1497,10 +1641,27 @@ window.addEventListener("beforeunload", () => {
   }catch(e){}
 });
 
+// Cards render only their current choice in the category select. The full
+// list is filled in just before the native dropdown opens (hover, press,
+// focus or key), so 1,000 cards do not parse ~17,000 <option> elements.
+function fillCatSelect(sel){
+  if(sel.dataset.filled) return;
+  sel.dataset.filled = "1";
+  const cur = sel.value;
+  sel.innerHTML = '<option value="">Auto: ' + esc(sel.dataset.auto || "") + "</option>" +
+    allCats().map(c => "<option" + (c === cur ? " selected" : "") + ">" + esc(c) + "</option>").join("");
+}
+["pointerover","pointerdown","mousedown","touchstart","focusin","keydown"].forEach(ev =>
+  document.addEventListener(ev, e => {
+    const t = e.target;
+    const sel = t && t.closest ? t.closest("select[data-override]") : null;
+    if(sel) fillCatSelect(sel);
+  }, true));
 function card(r){
-  const cat = catOf(r);
+  const cat = catOf(r), health = healthOf(r);
+  const ov = overrides[keyOf(r)];
   const opts = '<option value="">Auto: ' + esc(r.category) + "</option>" +
-    allCats().map(c => '<option' + (overrides[keyOf(r)] === c ? " selected" : "") + ">" + esc(c) + "</option>").join("");
+    (ov && allCats().includes(ov) ? "<option selected>" + esc(ov) + "</option>" : "");
   return '<article class="card' + (selected.has(r.full_name) ? " picked" : "") +
     '" data-repo="' + esc(r.full_name) + '">' +
     '<span class="pick" aria-hidden="true">' + (selected.has(r.full_name) ? ICON_CHECK : "") + "</span>" +
@@ -1526,11 +1687,12 @@ function card(r){
       (r.license ? "<span>" + esc(r.license) + "</span>" : "") +
       (r.pushed_at ? "<span>updated " + ago(r.pushed_at) + "</span>" : "") +
       (r.starred_at ? "<span>starred " + ago(r.starred_at) + "</span>" : "") +
-      '<span class="health ' + healthOf(r) + '"><i></i>' + HEALTH_LABEL[healthOf(r)] + "</span>" +
+      '<span class="health ' + health + '"><i></i>' + HEALTH_LABEL[health] + "</span>" +
       (isSelfHosted(r) ? '<span class="selfhosted" title="Self-hosted / homelab">self-hosted</span>' : "") +
     "</div>" +
     personalBlock(r) +
-    '<div class="foot"><select data-override="' + esc(keyOf(r)) + '" data-name="' + esc(r.full_name) + '" data-focus-key="override:' + esc(r.full_name) +
+    '<div class="foot"><select data-override="' + esc(keyOf(r)) + '" data-name="' + esc(r.full_name) + '" data-auto="' + esc(r.category) +
+      '" data-focus-key="override:' + esc(r.full_name) +
       '" aria-label="Category for ' + esc(r.name) + '" title="Move to a different category">' + opts + "</select>" +
       '<span class="links">' +
       (r.homepage ? '<a href="' + esc(r.homepage) + '" target="_blank" rel="noopener">Website' + ICON_ARROW + '</a>' : "") +
@@ -1755,17 +1917,25 @@ function setSelecting(on){
   $("selectBtn").setAttribute("aria-pressed", on);
   $("selectBtn").textContent = on ? "Done" : "Select";
   if(!on) selected.clear();
-  renderBulkbar(); render();
+  renderBulkbar(); syncAllPicks();
 }
 function togglePick(fullName, shift){
-  const visible = [...document.querySelectorAll(".card")].map(c => c.dataset.repo);
+  const cards = [...document.querySelectorAll("#results .card")];
+  const visible = cards.map(c => c.dataset.repo);
+  let changed;
   if(shift && lastPicked && visible.includes(lastPicked)){
     const [a, b] = [visible.indexOf(lastPicked), visible.indexOf(fullName)].sort((x,y) => x-y);
-    visible.slice(a, b + 1).forEach(n => selected.add(n));
-  } else if(selected.has(fullName)) selected.delete(fullName);
-  else selected.add(fullName);
+    changed = visible.slice(a, b + 1);
+    changed.forEach(n => selected.add(n));
+  } else {
+    changed = [fullName];
+    if(selected.has(fullName)) selected.delete(fullName);
+    else selected.add(fullName);
+  }
   lastPicked = fullName;
-  renderBulkbar(); render();
+  const byName = new Map(cards.map(c => [c.dataset.repo, c]));
+  changed.forEach(n => { const c = byName.get(n); if(c) syncCardPick(c); });
+  renderBulkbar();
 }
 function announceSelected(){
   clearTimeout(selectLiveTimer);
@@ -1804,7 +1974,7 @@ function renderBulkbar(){
   document.documentElement.style.setProperty("--bulkbar-h", bar.offsetHeight + "px");
   $("bulkSelectVisible").onclick = () => {
     document.querySelectorAll(".card").forEach(c => selected.add(c.dataset.repo));
-    renderBulkbar(); render();
+    syncAllPicks(); renderBulkbar();
   };
   const picked = () => repos.filter(r => selected.has(r.full_name));
   $("bulkCat").onchange = e => {
@@ -1812,16 +1982,15 @@ function renderBulkbar(){
     picked().forEach(r => overrides[keyOf(r)] = e.target.value);
     store("staryard.overrides", JSON.stringify(overrides));
     toast(selected.size + " moved to " + e.target.value + ".", true);
-    render();
+    refreshCards(picked(), "cat");
   };
   $("bulkStatus").onchange = e => {
     if(!e.target.value) return;
     picked().forEach(r => personal[keyOf(r)] =
       {...(personal[keyOf(r)] || {}), status: e.target.value, _name: r.full_name});
     store("staryard.personal", JSON.stringify(personal));
-    hayCache = new WeakMap();
     toast(selected.size + " set to " + STATUSES[e.target.value] + ".", true);
-    render();
+    refreshCards(picked(), "status");
   };
   if(savedTag && $("bulkTag")){ $("bulkTag").value = savedTag;
     if(tagFocused) $("bulkTag").focus({preventScroll: true}); }
@@ -1836,16 +2005,15 @@ function renderBulkbar(){
       personal[keyOf(r)] = entry;
     });
     store("staryard.personal", JSON.stringify(personal));
-    hayCache = new WeakMap();
     toast("Tagged " + selected.size + " with " + tag + ".", true);
-    render();
+    refreshCards(picked(), "tag");
   };
   $("bulkMd").onclick = () => {
     const lines = picked().map(r =>
       "- [" + mdEsc(r.name) + "](" + r.html_url + ") — " + mdEsc(r.description));
     downloadFile("staryard-selection.md", lines.join("\n") + "\n", "text/markdown");
   };
-  $("bulkClear").onclick = () => { selected.clear(); renderBulkbar(); render(); };
+  $("bulkClear").onclick = () => { selected.clear(); syncAllPicks(); renderBulkbar(); };
   $("bulkUnstar").onclick = () => unstarRepos(picked());
   const cmp = $("bulkCompare");
   if(cmp) cmp.onclick = () => openCompare(picked());
@@ -2011,33 +2179,45 @@ function renderCollections(){
   const box = $("collections");
   const unfilteredElsewhere = !activeCat && !$("langFilter").value &&
     !$("healthFilter").value && !$("statusFilter").value;
-  box.innerHTML = collections.map((c, i) => {
+  const counts = collections.map(c => countMatches(c.query));
+  const sig = collections.map((c, i) => c.name + "\u0002" + c.query + "\u0002" + counts[i]).join("\u0001");
+  if(sig !== colsSig){
+    colsSig = sig;
+    box.innerHTML = collections.map((c, i) =>
+      '<div class="catwrap"><button class="cat" data-collection="' + i +
+      '" data-focus-key="collection:' + i + '" aria-pressed="false" title="' + esc(c.query) + '">' +
+      '<span class="catname">' + esc(c.name) + '</span><span class="n">' +
+      counts[i] + "</span></button>" +
+      '<button class="catdel" data-delcollection="' + i +
+      '" aria-label="Delete collection">' + ICON_X + '</button></div>').join("");
+  }
+  box.querySelectorAll("[data-collection]").forEach(b => {
+    const c = collections[Number(b.dataset.collection)];
     const on = unfilteredElsewhere && activeCollection === c.query &&
       $("search").value === c.query;
-    return '<div class="catwrap"><button class="cat' + (on ? " on" : "") +
-      '" data-collection="' + i + '" data-focus-key="collection:' + i +
-      '" aria-pressed="' + on + '" title="' + esc(c.query) + '">' +
-      '<span class="catname">' + esc(c.name) + '</span><span class="n">' +
-      countMatches(c.query) + "</span></button>" +
-      '<button class="catdel" data-delcollection="' + i +
-      '" aria-label="Delete collection">' + ICON_X + '</button></div>';
-  }).join("");
-  box.querySelectorAll("[data-collection]").forEach(b => b.onclick = () => {
-    const query = collections[Number(b.dataset.collection)].query;
-    resetFilters();
-    $("search").value = query;
-    activeCollection = query;
-    window._renderCap = 120; render();
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", on);
   });
-  box.querySelectorAll("[data-delcollection]").forEach(b => b.onclick = () => {
-    const c = collections[Number(b.dataset.delcollection)];
+}
+$("collections").addEventListener("click", e => {
+  const del = e.target.closest("[data-delcollection]");
+  if(del){
+    const c = collections[Number(del.dataset.delcollection)];
     if(c && !confirm('Delete collection "' + c.name + '"?')) return;
-    const gone = collections.splice(Number(b.dataset.delcollection), 1)[0];
+    const gone = collections.splice(Number(del.dataset.delcollection), 1)[0];
     if(gone && activeCollection === gone.query) activeCollection = null;
     store("staryard.collections", JSON.stringify(collections));
     renderCollections();
-  });
-}
+    return;
+  }
+  const b = e.target.closest("[data-collection]");
+  if(!b) return;
+  const query = collections[Number(b.dataset.collection)].query;
+  resetFilters();
+  $("search").value = query;
+  activeCollection = query;
+  window._renderCap = 120; render();
+});
 function queryTokens(query){
   const out = []; let cur = "", inQuotes = false;
   for(const c of query){
@@ -2109,7 +2289,14 @@ function matchToken(r, pers, t){
     }
 }
 function countMatches(query){
-  return repos.filter(r => matchesQuery(r, query)).length;
+  const day = Math.floor(Date.now() / 864e5);
+  if(day !== countDay){ countDay = day; countCache = new Map(); }
+  let n = countCache.get(query);
+  if(n === undefined){
+    n = repos.filter(r => matchesQuery(r, query)).length;
+    countCache.set(query, n);
+  }
+  return n;
 }
 $("saveCollection").onclick = () => {
   const parts = [$("search").value.trim()];
@@ -2169,21 +2356,20 @@ function openCompare(list){
 }
 
 // ---------- Triage mode ----------
-let triageQueue = [], triageIdx = 0, triageDoneSet = new Set();
+let triageQueue = [], triageIdx = 0, triageDoneSet = new Set(), triageTouched = new Set();
 const triageDoneCount = () => triageDoneSet.size;
 function openTriage(){
   triageQueue = repos.filter(r => !persOf(r).status)
     .sort((a,b) => (b.starred_at || "").localeCompare(a.starred_at || ""));
   if(!triageQueue.length)
     return toast(repos.length ? "Everything has a status. Triage complete." : "Load some projects first.", !!repos.length);
-  triageIdx = 0; triageDoneSet = new Set();
+  triageIdx = 0; triageDoneSet = new Set(); triageTouched = new Set();
   renderTriage();
   openModal($("triage"), "Triage queue", {focus: ".triage-card"});
 }
 function closeTriage(){
   closeModal($("triage"));
-  hayCache = new WeakMap();
-  render();
+  if(triageTouched.size) refreshCards([...triageTouched], "status");
   const n = triageDoneCount();
   if(n) toast("Triaged " + n + " project" + (n === 1 ? "" : "s") + ".", true);
 }
@@ -2194,7 +2380,7 @@ function triageSet(status){
   personal[keyOf(r)] = entry;
   store("staryard.personal", JSON.stringify(personal));
   triageDoneSet.add(keyOf(r));
-  hayCache = new WeakMap();
+  triageTouched.add(r);
   triageIdx++;
   renderTriage();
 }
@@ -2388,7 +2574,6 @@ async function quickAdd(ref){
       else repos.unshift(r);
     }
     store("staryard.repos", JSON.stringify(repos));
-    hayCache = new WeakMap();
     loadError = null;
     render();
     const visible = !!document.querySelector('.card[data-repo="' + CSS.escape(added[0].full_name) + '"]');
