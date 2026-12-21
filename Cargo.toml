@@ -1,8 +1,8 @@
 [package]
-name = "staryard"
+name = "starbox"
 version = "2.20.0"
 edition = "2021"
-description = "StarYard — your GitHub starred projects, enriched and organized by what they're for"
+description = "StarBox — your GitHub starred projects, enriched and organized by what they're for"
 license = "MIT"
 
 [dependencies]

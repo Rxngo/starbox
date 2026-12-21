@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
-<title>StarYard — your GitHub stars, organized</title>
-<script>var THEME_VARS=["--bg","--deep","--card","--raised","--chrome","--line","--line-hover","--card-hover-line","--topic-hover-line","--text","--secondary","--muted","--accent","--accent-text","--selection-bg","--selection-fg","--hover","--hover-raised","--danger","--btn-bg","--btn-fg","--btn-border","--btn-hover-bg","--btn-hover-fg","--wash","--cat-hover-bg","--edge-hi","--seg-on-bg","--seg-on-shadow","--lead-ring","--lead-tint","--picked-line","--picked-pick-bg","--picked-pick-line","--toast-err-border","--toast-err-fg","--toast-ok-border","--toast-ok-fg","--error-border","--health-ok","--health-quiet","--health-bad","--scrim","--shadow-drawer","--shadow-inbox","--shadow-triage","--shadow-bulkbar","--icon-select","--icon-search","--icon-clear"];try{var _t=localStorage.getItem("staryard.theme")||"dark";if(_t.charAt(0)==="{"){var _s=JSON.parse(_t);if(_s&&typeof _s==="object"){document.documentElement.dataset.theme=_s.mode==="light"?"light":"dark";var _v=_s.vars;if(_v&&typeof _v==="object")for(var _i=0;_i<THEME_VARS.length;_i++){var _k=THEME_VARS[_i];if(typeof _v[_k]==="string")document.documentElement.style.setProperty(_k,_v[_k]);}}}else if(_t==="light")document.documentElement.dataset.theme="light";}catch(_){}</script>
+<title>StarBox — your GitHub stars, organized</title>
+<script>var THEME_VARS=["--bg","--deep","--card","--raised","--chrome","--line","--line-hover","--card-hover-line","--topic-hover-line","--text","--secondary","--muted","--accent","--accent-text","--selection-bg","--selection-fg","--hover","--hover-raised","--danger","--btn-bg","--btn-fg","--btn-border","--btn-hover-bg","--btn-hover-fg","--wash","--cat-hover-bg","--edge-hi","--seg-on-bg","--seg-on-shadow","--lead-ring","--lead-tint","--picked-line","--picked-pick-bg","--picked-pick-line","--toast-err-border","--toast-err-fg","--toast-ok-border","--toast-ok-fg","--error-border","--health-ok","--health-quiet","--health-bad","--scrim","--shadow-drawer","--shadow-inbox","--shadow-triage","--shadow-bulkbar","--icon-select","--icon-search","--icon-clear"];try{var _t=localStorage.getItem("starbox.theme")||"dark";if(_t.charAt(0)==="{"){var _s=JSON.parse(_t);if(_s&&typeof _s==="object"){document.documentElement.dataset.theme=_s.mode==="light"?"light":"dark";var _v=_s.vars;if(_v&&typeof _v==="object")for(var _i=0;_i<THEME_VARS.length;_i++){var _k=THEME_VARS[_i];if(typeof _v[_k]==="string")document.documentElement.style.setProperty(_k,_v[_k]);}}}else if(_t==="light")document.documentElement.dataset.theme="light";}catch(_){}</script>
 <link rel="icon" type="image/svg+xml" href="/logo.svg">
 <style>
   /* Unslop pass (Dec 20, 2026): night-observatory ink ramp, amber signal
@@ -651,7 +651,7 @@
     <div class="brand">
       <img class="brand-logo" src="/logo.svg" alt="" width="36" height="39">
       <div class="brand-text">
-        <div class="logo">StarYard</div>
+        <div class="logo">StarBox</div>
         <div class="tag">Your GitHub stars, organized</div>
       </div>
     </div>
@@ -818,14 +818,14 @@ function readJSON(key, fallback){
   }
 }
 const plainObj = v => (v && typeof v === "object" && !Array.isArray(v)) ? v : {};
-const SYNC_KEYS = new Set(["staryard.repos","staryard.source","staryard.overrides",
-  "staryard.personal","staryard.username","staryard.list","staryard.customCats","staryard.inbox","staryard.collections",
-  "staryard.lastLoad","staryard.sourceKind"]);
-let sourceKind = localStorage.getItem("staryard.sourceKind") || "";
+const SYNC_KEYS = new Set(["starbox.repos","starbox.source","starbox.overrides",
+  "starbox.personal","starbox.username","starbox.list","starbox.customCats","starbox.inbox","starbox.collections",
+  "starbox.lastLoad","starbox.sourceKind"]);
+let sourceKind = localStorage.getItem("starbox.sourceKind") || "";
 let syncTimer = null, adoptingServerState = false;
 // Search text and collection counts depend on the catalog and the personal
 // layer; any save of those keys drops both caches.
-const DATA_KEYS = new Set(["staryard.repos","staryard.overrides","staryard.personal","staryard.customCats"]);
+const DATA_KEYS = new Set(["starbox.repos","starbox.overrides","starbox.personal","starbox.customCats"]);
 let hayCache = new WeakMap(), countCache = new Map(), countDay = 0;
 function store(key, value){
   let ok = true;
@@ -833,12 +833,12 @@ function store(key, value){
   catch(e){ ok = false; }
   if(DATA_KEYS.has(key)){ hayCache = new WeakMap(); countCache = new Map(); }
   if(SYNC_KEYS.has(key) && !adoptingServerState) scheduleSync();
-  if(!ok && key !== "staryard.repos")
-    toast("Browser storage is full — saving to ~/.staryard instead.");
+  if(!ok && key !== "starbox.repos")
+    toast("Browser storage is full — saving to ~/.starbox instead.");
   return ok;
 }
 // Persist catalog + notes/tags/status/overrides server-side in
-// ~/.staryard/state.json so they survive browser clears. Token excluded.
+// ~/.starbox/state.json so they survive browser clears. Token excluded.
 function scheduleSync(){
   clearTimeout(syncTimer);
   syncTimer = setTimeout(syncState, 600);
@@ -850,15 +850,15 @@ async function syncState(){
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({repos, source, overrides, personal, customCats, inbox, collections,
         username: $("username").value.trim(), list: $("repoList").value, updated_at,
-        lastLoad: Number(localStorage.getItem("staryard.lastLoad") || 0), sourceKind})});
+        lastLoad: Number(localStorage.getItem("starbox.lastLoad") || 0), sourceKind})});
     if(res.ok){
-      try{ localStorage.setItem("staryard.updated_at", String(updated_at)); }catch(e){}
-      $("syncNote").textContent = "Catalog and notes saved to ~/.staryard.";
+      try{ localStorage.setItem("starbox.updated_at", String(updated_at)); }catch(e){}
+      $("syncNote").textContent = "Catalog and notes saved to ~/.starbox.";
     }else if(res.status === 409){
-      $("syncNote").textContent = "A newer copy exists in ~/.staryard — adopting it.";
+      $("syncNote").textContent = "A newer copy exists in ~/.starbox — adopting it.";
       adoptServerState();
     }else{
-      $("syncNote").textContent = "Couldn't save to ~/.staryard (HTTP " + res.status + ") — browser copy still holds your data.";
+      $("syncNote").textContent = "Couldn't save to ~/.starbox (HTTP " + res.status + ") — browser copy still holds your data.";
     }
   }catch(e){ $("syncNote").textContent = "Couldn't reach the local server — browser copy still holds your data."; }
 }
@@ -871,7 +871,7 @@ async function adoptServerState(){
   }catch(e){ return; }
   if(!data || data.error) return;
   if(data.empty) { if(repos.length) scheduleSync(); return; }
-  const localAt = Number(localStorage.getItem("staryard.updated_at") || 0);
+  const localAt = Number(localStorage.getItem("starbox.updated_at") || 0);
   const serverAt = Number(data.updated_at || 0);
   if(repos.length && serverAt <= localAt){ scheduleSync(); return; } // local is newer
   adoptingServerState = true;
@@ -884,38 +884,38 @@ async function adoptServerState(){
     customCats = data.customCats.filter(c => typeof c === "string" && c && !CATEGORIES.includes(c));
   if(data.username && document.activeElement !== $("username")) $("username").value = data.username;
   if(data.list && document.activeElement !== $("repoList")) $("repoList").value = data.list;
-  store("staryard.repos", JSON.stringify(repos));
-  store("staryard.source", source);
-  store("staryard.overrides", JSON.stringify(overrides));
-  store("staryard.personal", JSON.stringify(personal));
-  store("staryard.customCats", JSON.stringify(customCats));
+  store("starbox.repos", JSON.stringify(repos));
+  store("starbox.source", source);
+  store("starbox.overrides", JSON.stringify(overrides));
+  store("starbox.personal", JSON.stringify(personal));
+  store("starbox.customCats", JSON.stringify(customCats));
   if(data.inbox && typeof data.inbox === "object"){
     inbox = {entries: Array.isArray(data.inbox.entries) ? data.inbox.entries : [],
              lastRelease: plainObj(data.inbox.lastRelease)};
-    store("staryard.inbox", JSON.stringify(inbox));
+    store("starbox.inbox", JSON.stringify(inbox));
   }
   if(Array.isArray(data.collections)){
     collections = data.collections.filter(c => c && typeof c.name === "string" && typeof c.query === "string");
-    store("staryard.collections", JSON.stringify(collections));
+    store("starbox.collections", JSON.stringify(collections));
   }
-  if(data.lastLoad) store("staryard.lastLoad", String(data.lastLoad));
-  if(data.sourceKind){ sourceKind = data.sourceKind; store("staryard.sourceKind", sourceKind); }
-  try{ localStorage.setItem("staryard.updated_at", String(serverAt)); }catch(e){}
+  if(data.lastLoad) store("starbox.lastLoad", String(data.lastLoad));
+  if(data.sourceKind){ sourceKind = data.sourceKind; store("starbox.sourceKind", sourceKind); }
+  try{ localStorage.setItem("starbox.updated_at", String(serverAt)); }catch(e){}
   }finally{ adoptingServerState = false; }
-  $("syncNote").textContent = "Catalog and notes loaded from ~/.staryard.";
+  $("syncNote").textContent = "Catalog and notes loaded from ~/.starbox.";
   migrateKeys();
   render(); renderCollections(); renderChangesBadge();
 }
-let overrides = plainObj(readJSON("staryard.overrides", {}));
-let customCats = (Array.isArray(readJSON("staryard.customCats", []))
-  ? readJSON("staryard.customCats", []) : [])
+let overrides = plainObj(readJSON("starbox.overrides", {}));
+let customCats = (Array.isArray(readJSON("starbox.customCats", []))
+  ? readJSON("starbox.customCats", []) : [])
   .filter(c => typeof c === "string" && c && !CATEGORIES.includes(c));
 const allCats = () => [...CATEGORIES.slice(0, -1), ...customCats, "Other"];
-let personal = plainObj(readJSON("staryard.personal", {}));
-let inbox = (() => { const v = readJSON("staryard.inbox", {});
+let personal = plainObj(readJSON("starbox.personal", {}));
+let inbox = (() => { const v = readJSON("starbox.inbox", {});
   return {entries: Array.isArray(v.entries) ? v.entries : [], lastRelease: plainObj(v.lastRelease)}; })();
-let collections = (Array.isArray(readJSON("staryard.collections", []))
-  ? readJSON("staryard.collections", []) : [])
+let collections = (Array.isArray(readJSON("starbox.collections", []))
+  ? readJSON("starbox.collections", []) : [])
   .filter(c => c && typeof c.name === "string" && typeof c.query === "string");
 const safeUrl = u => /^https?:\/\//i.test(u || "") ? u : "";
 function normalizeRepo(r){
@@ -967,8 +967,8 @@ function migrateKeys(){
     }
   }
   if(changed){
-    store("staryard.personal", JSON.stringify(personal));
-    store("staryard.overrides", JSON.stringify(overrides));
+    store("starbox.personal", JSON.stringify(personal));
+    store("starbox.overrides", JSON.stringify(overrides));
   }
 }
 function haystack(r){
@@ -1162,9 +1162,9 @@ async function load(url, opts, commit){
     source = data.source || "";
     showDiff(prevRepos, prevSource);
     resetFilters();
-    const saved = store("staryard.repos", JSON.stringify(repos));
-    store("staryard.source", source);
-    store("staryard.lastLoad", String(Date.now()));
+    const saved = store("starbox.repos", JSON.stringify(repos));
+    store("starbox.source", source);
+    store("starbox.lastLoad", String(Date.now()));
     if(data.truncated)
       toast("Showing your 1,000 most recent stars — GitHub pagination cap. A token doesn't raise this yet; older stars aren't in the catalog.");
     checkReleases();
@@ -1176,7 +1176,7 @@ async function load(url, opts, commit){
   }catch(e){
     if(seq === loadSeq){
       loadError = e.message; toast(e.message); render();
-      if(window._autoRefresh) store("staryard.lastLoad", String(Date.now() - 23 * 3600e3));
+      if(window._autoRefresh) store("starbox.lastLoad", String(Date.now() - 23 * 3600e3));
     }
   }finally{
     if(seq === loadSeq){
@@ -1195,8 +1195,8 @@ function loadStars(){
   lastLoadAction = loadStars;
   load("/api/starred?user=" + encodeURIComponent(user) + (window._autoRefresh ? "" : "&refresh=1"),
     {headers: headers()},
-    () => { store("staryard.username", user);
-            sourceKind = "stars"; store("staryard.sourceKind", sourceKind); });
+    () => { store("starbox.username", user);
+            sourceKind = "stars"; store("starbox.sourceKind", sourceKind); });
 }
 function loadList(list){
   const lines = (list || $("repoList").value).split(/[\n,]+/).map(s => s.trim())
@@ -1204,8 +1204,8 @@ function loadList(list){
   if(!lines.length) return toast("Paste at least one owner/repo first.");
   lastLoadAction = () => loadList(list);
   load("/api/enrich", {method:"POST", headers: headers(), body: JSON.stringify({repos: lines})},
-    () => { if(!list) store("staryard.list", $("repoList").value);
-            sourceKind = "list"; store("staryard.sourceKind", sourceKind); });
+    () => { if(!list) store("starbox.list", $("repoList").value);
+            sourceKind = "list"; store("starbox.sourceKind", sourceKind); });
 }
 
 function wireLoadError(){
@@ -1214,10 +1214,10 @@ function wireLoadError(){
   const dismiss = $("dismissLoadError");
   if(dismiss) dismiss.onclick = () => { loadError = null; render(); };
 }
-let viewMode = localStorage.getItem("staryard.view") || "grid";
+let viewMode = localStorage.getItem("starbox.view") || "grid";
 function setView(v){
   viewMode = v;
-  try{ localStorage.setItem("staryard.view", v); }catch(e){}
+  try{ localStorage.setItem("starbox.view", v); }catch(e){}
   $("viewGrid").classList.toggle("on", v === "grid");
   $("viewList").classList.toggle("on", v === "list");
   $("viewGrid").setAttribute("aria-pressed", v === "grid");
@@ -1415,7 +1415,7 @@ function onOverrideChange(sel){
   const prev = overrides[key], prevName = sel.dataset.name ? overrides[sel.dataset.name] : undefined;
   if(sel.value) overrides[key] = sel.value; else delete overrides[key];
   if(sel.dataset.name) delete overrides[sel.dataset.name];
-  store("staryard.overrides", JSON.stringify(overrides));
+  store("starbox.overrides", JSON.stringify(overrides));
   const r = repos.find(x => x.full_name === sel.dataset.name);
   if(r) refreshCards([r], "cat"); else render();
   toast(sel.dataset.name + (sel.value
@@ -1428,7 +1428,7 @@ function onOverrideChange(sel){
         if(prevName === undefined) delete overrides[sel.dataset.name];
         else overrides[sel.dataset.name] = prevName;
       }
-      store("staryard.overrides", JSON.stringify(overrides));
+      store("starbox.overrides", JSON.stringify(overrides));
       if(r) refreshCards([r], "cat"); else render();
     },
   });
@@ -1442,8 +1442,8 @@ $("cats").addEventListener("click", e => {
     customCats = customCats.filter(c => c !== name);
     for(const k of Object.keys(overrides)) if(overrides[k] === name) delete overrides[k];
     if(activeCat === name) activeCat = "";
-    store("staryard.customCats", JSON.stringify(customCats));
-    store("staryard.overrides", JSON.stringify(overrides));
+    store("starbox.customCats", JSON.stringify(customCats));
+    store("starbox.overrides", JSON.stringify(overrides));
     render(); toast('Category "' + name + '" deleted; its projects reverted to auto.', true);
     return;
   }
@@ -1645,7 +1645,7 @@ async function openDrawer(fullName){
   const existing = persOf(r);
   personal[keyOf(r)] = {...existing, lastViewedAt: Date.now()};
   if(r.id && r.full_name !== keyOf(r)) delete personal[r.full_name];
-  store("staryard.personal", JSON.stringify(personal));
+  store("starbox.personal", JSON.stringify(personal));
   const pers = persOf(r), health = healthOf(r);
   const d = $("drawer");
   d.innerHTML =
@@ -1685,7 +1685,7 @@ async function openDrawer(fullName){
       flushDrawerSave = null;
       delete personal[keyOf(r)];
       if(r.full_name !== keyOf(r)) delete personal[r.full_name];
-      store("staryard.personal", JSON.stringify(personal));
+      store("starbox.personal", JSON.stringify(personal));
       closeDrawer();
     } };
   d.classList.add("on"); d.setAttribute("aria-hidden", "false"); d.removeAttribute("inert");
@@ -1705,7 +1705,7 @@ async function openDrawer(fullName){
     if(entry.status || entry.note || entry.tags.length || entry.lastViewedAt)
       personal[keyOf(r)] = entry;
     else delete personal[keyOf(r)];
-    if(store("staryard.personal", JSON.stringify(personal))){
+    if(store("starbox.personal", JSON.stringify(personal))){
       const el = $("savedNote"); if(el) el.textContent = "saved";
     }
   };
@@ -1779,7 +1779,7 @@ window.addEventListener("beforeunload", () => {
   try{
     const payload = JSON.stringify({repos, source, overrides, personal, customCats, inbox, collections,
       username: $("username").value.trim(), list: $("repoList").value, updated_at: Date.now(),
-      lastLoad: Number(localStorage.getItem("staryard.lastLoad") || 0), sourceKind});
+      lastLoad: Number(localStorage.getItem("starbox.lastLoad") || 0), sourceKind});
     navigator.sendBeacon("/api/state", new Blob([payload], {type: "application/json"}));
   }catch(e){}
 });
@@ -1857,14 +1857,14 @@ $("loadSample").onclick = () => loadList(SAMPLE.join("\n"));
 let tokenTimer = null;
 $("token").addEventListener("input", () => {
   clearTimeout(tokenTimer);
-  tokenTimer = setTimeout(() => store("staryard.token", $("token").value.trim()), 350);
+  tokenTimer = setTimeout(() => store("starbox.token", $("token").value.trim()), 350);
 });
 $("tokenShow").onclick = () => {
   const t = $("token"), show = t.type === "password";
   t.type = show ? "text" : "password";
   $("tokenShow").textContent = show ? "Hide" : "Show";
 };
-$("tokenClear").onclick = () => { clearTimeout(tokenTimer); $("token").value = ""; store("staryard.token", ""); };
+$("tokenClear").onclick = () => { clearTimeout(tokenTimer); $("token").value = ""; store("starbox.token", ""); };
 let searchTimer = null;
 $("search").addEventListener("input", () => {
   window._renderCap = 120;
@@ -1904,7 +1904,7 @@ async function downloadFile(filename, content, mime){
 }
 $("mdBtn").onclick = () => {
   if(!repos.length) return toast("Load some projects first.");
-  const lines = ["# My starred projects", "", "Organized with StarYard.", ""];
+  const lines = ["# My starred projects", "", "Organized with StarBox.", ""];
   for(const cat of allCats()){
     const inCat = repos.filter(r => catOf(r) === cat)
       .sort((a,b) => b.stars - a.stars);
@@ -1921,14 +1921,14 @@ $("mdBtn").onclick = () => {
     }
     lines.push("");
   }
-  downloadFile("staryard-stars.md", lines.join("\n"), "text/markdown");
+  downloadFile("starbox-stars.md", lines.join("\n"), "text/markdown");
 };
 $("exportBtn").onclick = () => {
   if(!repos.length) return toast("Load some projects first.");
-  downloadFile("staryard-catalog.json",
+  downloadFile("starbox-catalog.json",
     JSON.stringify({source, sourceKind, repos, overrides, personal, customCats, inbox, collections,
       username: $("username").value.trim(), list: $("repoList").value,
-      lastLoad: Number(localStorage.getItem("staryard.lastLoad") || 0)}, null, 2),
+      lastLoad: Number(localStorage.getItem("starbox.lastLoad") || 0)}, null, 2),
     "application/json");
 };
 $("importBtn").onclick = () => $("importFile").click();
@@ -1959,29 +1959,29 @@ $("importFile").addEventListener("change", async e => {
     else keptNote += " Existing notes were kept.";
     if(Array.isArray(data.customCats))
       customCats = data.customCats.filter(c => typeof c === "string" && c && !CATEGORIES.includes(c));
-    store("staryard.personal", JSON.stringify(personal));
-    store("staryard.repos", JSON.stringify(repos));
-    store("staryard.overrides", JSON.stringify(overrides));
-    store("staryard.source", source);
-    store("staryard.customCats", JSON.stringify(customCats));
+    store("starbox.personal", JSON.stringify(personal));
+    store("starbox.repos", JSON.stringify(repos));
+    store("starbox.overrides", JSON.stringify(overrides));
+    store("starbox.source", source);
+    store("starbox.customCats", JSON.stringify(customCats));
     if(data.inbox && typeof data.inbox === "object"){
       inbox = {entries: Array.isArray(data.inbox.entries) ? data.inbox.entries : [],
                lastRelease: plainObj(data.inbox.lastRelease)};
-      store("staryard.inbox", JSON.stringify(inbox));
+      store("starbox.inbox", JSON.stringify(inbox));
     }
     if(Array.isArray(data.collections)){
       collections = data.collections.filter(c => c && typeof c.name === "string" && typeof c.query === "string");
-      store("staryard.collections", JSON.stringify(collections));
+      store("starbox.collections", JSON.stringify(collections));
     }
-    sourceKind = data.sourceKind || "import"; store("staryard.sourceKind", sourceKind);
-    if(data.username){ $("username").value = data.username; store("staryard.username", data.username); }
-    if(data.list){ $("repoList").value = data.list; store("staryard.list", data.list); }
-    store("staryard.lastLoad", String(Date.now()));
+    sourceKind = data.sourceKind || "import"; store("starbox.sourceKind", sourceKind);
+    if(data.username){ $("username").value = data.username; store("starbox.username", data.username); }
+    if(data.list){ $("repoList").value = data.list; store("starbox.list", data.list); }
+    store("starbox.lastLoad", String(Date.now()));
     migrateKeys();
     loadError = null;
     resetFilters(); render(); renderChangesBadge();
     toast("Imported " + repos.length + " projects." + keptNote, true);
-  }catch(err){ toast("That file doesn't look like a StarYard export."); }
+  }catch(err){ toast("That file doesn't look like a StarBox export."); }
 });
 
 $("viewGrid").onclick = () => setView("grid");
@@ -1996,7 +1996,7 @@ function addCategory(){
   if(allCats().some(c => c.toLowerCase() === name.toLowerCase()))
     return toast('"' + name + '" already exists.');
   customCats.push(name);
-  store("staryard.customCats", JSON.stringify(customCats));
+  store("starbox.customCats", JSON.stringify(customCats));
   $("newCatName").value = ""; $("newCatRow").hidden = true;
   activeCat = ""; render();
   toast('Category "' + name + '" created — assign projects with the dropdown on each card.', true);
@@ -2037,7 +2037,7 @@ $("oauthBtn").onclick = async () => {
         if(d.status === "ok"){
           clearTimeout(tokenTimer);
           $("token").value = d.token;
-          store("staryard.token", d.token);
+          store("starbox.token", d.token);
           hint.textContent = "Connected — token saved in this browser.";
           $("oauthBtn").disabled = false;
           toast("GitHub connected. Rate limit is now 5,000/hr.", true);
@@ -2124,7 +2124,7 @@ function renderBulkbar(){
   $("bulkCat").onchange = e => {
     if(!e.target.value) return;
     picked().forEach(r => overrides[keyOf(r)] = e.target.value);
-    store("staryard.overrides", JSON.stringify(overrides));
+    store("starbox.overrides", JSON.stringify(overrides));
     toast(selected.size + " moved to " + e.target.value + ".", true);
     refreshCards(picked(), "cat");
   };
@@ -2132,7 +2132,7 @@ function renderBulkbar(){
     if(!e.target.value) return;
     picked().forEach(r => personal[keyOf(r)] =
       {...(personal[keyOf(r)] || {}), status: e.target.value, _name: r.full_name});
-    store("staryard.personal", JSON.stringify(personal));
+    store("starbox.personal", JSON.stringify(personal));
     toast(selected.size + " set to " + STATUSES[e.target.value] + ".", true);
     refreshCards(picked(), "status");
   };
@@ -2148,14 +2148,14 @@ function renderBulkbar(){
       entry.tags = [...new Set([...(entry.tags || []), tag])];
       personal[keyOf(r)] = entry;
     });
-    store("staryard.personal", JSON.stringify(personal));
+    store("starbox.personal", JSON.stringify(personal));
     toast("Tagged " + selected.size + " with " + tag + ".", true);
     refreshCards(picked(), "tag");
   };
   $("bulkMd").onclick = () => {
     const lines = picked().map(r =>
       "- [" + mdEsc(r.name) + "](" + r.html_url + ") — " + mdEsc(r.description));
-    downloadFile("staryard-selection.md", lines.join("\n") + "\n", "text/markdown");
+    downloadFile("starbox-selection.md", lines.join("\n") + "\n", "text/markdown");
   };
   $("bulkClear").onclick = () => { selected.clear(); syncAllPicks(); renderBulkbar(); };
   $("bulkUnstar").onclick = () => unstarRepos(picked());
@@ -2193,7 +2193,7 @@ async function unstarRepos(list){
     }
     repos = repos.filter(r => !confirmed.has(r.full_name));
     selected.clear();
-    store("staryard.repos", JSON.stringify(repos));
+    store("starbox.repos", JSON.stringify(repos));
     toast("Unstarred " + done + " project(s)." +
       (failures.length ? " " + failures.length + " failed: " +
         failures.slice(0,2).map(e => e.input + " — " + e.error).join(" · ") : ""),
@@ -2204,7 +2204,7 @@ async function unstarRepos(list){
     if(confirmed.size){
       repos = repos.filter(r => !confirmed.has(r.full_name));
       selected.clear();
-      store("staryard.repos", JSON.stringify(repos));
+      store("starbox.repos", JSON.stringify(repos));
       render();
       toast("Unstarred " + confirmed.size + " project(s), then hit an error: " + e.message);
     }else toast(e.message);
@@ -2215,7 +2215,7 @@ $("listsBtn").onclick = async () => {
   if(!$("token").value.trim())
     return toast("GitHub Lists sync needs a token with `user` scope (classic PAT) — paste one under Token, or use Connect GitHub.");
   if(!confirm("Mirror your " + repos.length + " projects into GitHub Lists by category?\n\n" +
-      "Lists are created private. Heads up: GitHub replaces each repo's list membership, so synced repos end up in exactly their StarYard category list."))
+      "Lists are created private. Heads up: GitHub replaces each repo's list membership, so synced repos end up in exactly their StarBox category list."))
     return;
   const btn = $("listsBtn"); btn.disabled = true; btn.textContent = "Syncing…";
   try{
@@ -2238,7 +2238,7 @@ function addInbox(repo, text, at){
   inbox.entries.unshift({id: (at || Date.now()) + ":" + repo + ":" + text,
     repo, text, at: at || Date.now(), read: false});
   inbox.entries = inbox.entries.slice(0, 200);
-  store("staryard.inbox", JSON.stringify(inbox));
+  store("starbox.inbox", JSON.stringify(inbox));
   renderChangesBadge();
 }
 function renderChangesBadge(){
@@ -2279,7 +2279,7 @@ async function checkReleases(){
       }
       if(prev !== rel.tag){ inbox.lastRelease[rel.repo] = rel.tag; changed = true; }
     }
-    if(changed) store("staryard.inbox", JSON.stringify(inbox));
+    if(changed) store("starbox.inbox", JSON.stringify(inbox));
   }catch(e){ /* offline/file preview — inbox just doesn't update */ }
 }
 function openInbox(opts = {}){
@@ -2300,12 +2300,12 @@ function openInbox(opts = {}){
   $("inboxClose").onclick = closeInbox;
   $("inboxReadAll").onclick = () => {
     inbox.entries.forEach(e => e.read = true);
-    store("staryard.inbox", JSON.stringify(inbox));
+    store("starbox.inbox", JSON.stringify(inbox));
     renderChangesBadge(); openInbox({focus: "#inboxReadAll"});
   };
   box.querySelectorAll("[data-inbox-repo]").forEach(b => b.onclick = () => {
     inbox.entries.forEach(e => { if(e.repo === b.dataset.inboxRepo) e.read = true; });
-    store("staryard.inbox", JSON.stringify(inbox));
+    store("starbox.inbox", JSON.stringify(inbox));
     renderChangesBadge();
     closeInbox();
     if(repos.some(r => r.full_name === b.dataset.inboxRepo)) openDrawer(b.dataset.inboxRepo);
@@ -2350,7 +2350,7 @@ $("collections").addEventListener("click", e => {
     if(c && !confirm('Delete collection "' + c.name + '"?')) return;
     const gone = collections.splice(Number(del.dataset.delcollection), 1)[0];
     if(gone && activeCollection === gone.query) activeCollection = null;
-    store("staryard.collections", JSON.stringify(collections));
+    store("starbox.collections", JSON.stringify(collections));
     renderCollections();
     return;
   }
@@ -2455,7 +2455,7 @@ $("saveCollection").onclick = () => {
   const name = query.length > 28 ? query.slice(0, 28) + "…" : query;
   collections.push({name, query});
   activeCollection = query;
-  store("staryard.collections", JSON.stringify(collections));
+  store("starbox.collections", JSON.stringify(collections));
   renderCollections();
   toast("Collection saved.", true);
 };
@@ -2522,7 +2522,7 @@ function triageSet(status){
   if(!r) return;
   const entry = {...(personal[keyOf(r)] || {}), status};
   personal[keyOf(r)] = entry;
-  store("staryard.personal", JSON.stringify(personal));
+  store("starbox.personal", JSON.stringify(personal));
   triageDoneSet.add(keyOf(r));
   triageTouched.add(r);
   triageIdx++;
@@ -2652,11 +2652,11 @@ function openHelp(){
 function closeHelp(){ closeModal($("help")); }
 $("helpBtn").onclick = openHelp;
 
-// ---------- Themes: StarYard Dark/Light, custom accent, and local VS Code
+// ---------- Themes: StarBox Dark/Light, custom accent, and local VS Code
 // color-theme JSON import. Saved in this browser only; dark is the default.
-// Old "dark"/"light" values in staryard.theme still work.
-const THEME_KEY = "staryard.theme";
-const THEME_IMPORTED_KEY = "staryard.importedThemes";
+// Old "dark"/"light" values in starbox.theme still work.
+const THEME_KEY = "starbox.theme";
+const THEME_IMPORTED_KEY = "starbox.importedThemes";
 const THEME_MAX_IMPORTED = 30;
 // Base colors for the two built-in themes (mirror :root and the light block).
 const THEME_BASE = {
@@ -2722,7 +2722,7 @@ function contrast(a, b){
 function bestInk(bg){
   return contrast(WHITE, bg) >= contrast(BLACK, bg) ? "#ffffff" : "#111113";
 }
-// Ink for a colored surface (button, selection). Prefers StarYard's soft ink,
+// Ink for a colored surface (button, selection). Prefers StarBox's soft ink,
 // but falls back to pure white or black when only those reach 4.5:1.
 function inkFor(bg){
   const ink = parseColor(bestInk(bg));
@@ -2769,7 +2769,7 @@ function ensureContrast(col, bgs, minRatio, mode){
   // This hue cannot reach the ratio on every surface; use black or white.
   return contrast(WHITE, surf[0]) >= contrast(BLACK, surf[0]) ? WHITE : BLACK;
 }
-// Map a VS Code color theme JSON ({type, colors}) to StarYard tokens.
+// Map a VS Code color theme JSON ({type, colors}) to StarBox tokens.
 // VS Code themes list workbench colors, not a fixed palette, so missing
 // keys are derived from the base colors and readability is enforced.
 function themeFromVSCode(data){
@@ -2918,7 +2918,7 @@ function resolveTheme(base, accent){
   if(acc) Object.assign(vars, accentOverrides(info.mode, info.colors, acc));
   const imp = findImported(base);
   return {base, accent: acc, mode: info.mode, vars,
-    name: base === "dark" ? "StarYard Dark" : base === "light" ? "StarYard Light" : (imp ? imp.name : "StarYard Dark")};
+    name: base === "dark" ? "StarBox Dark" : base === "light" ? "StarBox Light" : (imp ? imp.name : "StarBox Dark")};
 }
 function loadThemeState(){
   try{
@@ -3001,7 +3001,7 @@ function themeDialogHTML(){
     '<p class="theme-hint">Applies to every theme. Reset returns to the theme\'s own accent.</p>' +
     '<h3>Import a VS Code Theme</h3>' +
     '<p class="theme-hint">Choose a VS Code color theme JSON file, or paste its contents below. ' +
-      'You can also paste a theme page link from vscodethemes.com; StarYard fetches that theme ' +
+      'You can also paste a theme page link from vscodethemes.com; StarBox fetches that theme ' +
       'from vscodethemes.com. Imported themes stay in this browser.</p>' +
     '<div class="theme-import-row">' +
       '<button class="btn ghost small" id="themeFileBtn" type="button">Choose File</button>' +
@@ -3018,7 +3018,7 @@ function themeDialogHTML(){
 function renderThemeGrid(){
   const grid = $("themeGrid");
   if(!grid) return;
-  const all = [{id:"dark", name:"StarYard Dark"}, {id:"light", name:"StarYard Light"}]
+  const all = [{id:"dark", name:"StarBox Dark"}, {id:"light", name:"StarBox Light"}]
     .concat(importedThemes.map(t => ({id:t.id, name:t.name, imported:true})));
   grid.innerHTML = all.map(themeCardHTML).join("");
   grid.querySelectorAll(".theme-opt").forEach(b => {
@@ -3179,7 +3179,7 @@ async function importThemeLink(link){
     try{ res = await fetch("/api/theme-link?url=" + encodeURIComponent(link), {signal: ctrl.signal}); }
     catch(_){
       if(seq !== themeLinkSeq) return;
-      throw new Error("Could not reach the StarYard server. Try again.");
+      throw new Error("Could not reach the StarBox server. Try again.");
     }
     let data = null;
     try{ data = await res.json(); }catch(_){}
@@ -3262,7 +3262,7 @@ function menuAction(action){
       break;
   }
 }
-window.addEventListener("staryard-menu", e => menuAction(e.detail));
+window.addEventListener("starbox-menu", e => menuAction(e.detail));
 document.addEventListener("keydown", e => {
   if(!(e.metaKey || e.ctrlKey) || e.altKey) return;
   const k = e.key.toLowerCase();
@@ -3309,7 +3309,7 @@ async function quickAdd(ref){
       if(i >= 0){ r.starred_at = repos[i].starred_at || r.starred_at; repos[i] = r; wasUpdate = true; }
       else repos.unshift(r);
     }
-    store("staryard.repos", JSON.stringify(repos));
+    store("starbox.repos", JSON.stringify(repos));
     loadError = null;
     render();
     const visible = !!document.querySelector('.card[data-repo="' + CSS.escape(added[0].full_name) + '"]');
@@ -3327,24 +3327,24 @@ document.addEventListener("paste", e => {
   }
 });
 
-$("username").value = localStorage.getItem("staryard.username") || "";
-$("token").value = localStorage.getItem("staryard.token") || "";
-$("repoList").value = localStorage.getItem("staryard.list") || "";
-repos = (Array.isArray(readJSON("staryard.repos", [])) ? readJSON("staryard.repos", []) : [])
+$("username").value = localStorage.getItem("starbox.username") || "";
+$("token").value = localStorage.getItem("starbox.token") || "";
+$("repoList").value = localStorage.getItem("starbox.list") || "";
+repos = (Array.isArray(readJSON("starbox.repos", [])) ? readJSON("starbox.repos", []) : [])
   .map(normalizeRepo).filter(Boolean);
 personal = normalizePersonal(personal);
-source = localStorage.getItem("staryard.source") || "";
+source = localStorage.getItem("starbox.source") || "";
 migrateKeys();
 window.addEventListener("storage", e => {
   // Another tab edited: adopt its state instead of clobbering it.
-  if(e.key === "staryard.updated_at") adoptServerState();
+  if(e.key === "starbox.updated_at") adoptServerState();
 });
 render();
 adoptServerState().then(() => {
   checkReleases();
   // Auto-refresh: catalog older than 24h with a known username refreshes
   // quietly in the background so Changes/health are never stale.
-  const last = Number(localStorage.getItem("staryard.lastLoad") || 0);
+  const last = Number(localStorage.getItem("starbox.lastLoad") || 0);
   const user = $("username").value.trim();
   if(user && sourceKind === "stars" && last && Date.now() - last > 864e5){ window._autoRefresh = true; loadStars(); window._autoRefresh = false; }
 });

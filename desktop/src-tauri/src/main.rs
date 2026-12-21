@@ -1,6 +1,6 @@
-//! StarYard desktop: a native window around the same local server + UI
+//! StarBox desktop: a native window around the same local server + UI
 //! the CLI binary serves. No browser, no account, state stays in
-//! ~/.staryard exactly as before.
+//! ~/.starbox exactly as before.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::time::Duration;
@@ -18,8 +18,8 @@ fn item(app: &tauri::App, id: &str, label: &str, accel: Option<&str>) -> tauri::
 }
 
 fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    let app_menu = SubmenuBuilder::new(app, "StarYard")
-        .item(&PredefinedMenuItem::about(app, Some("About StarYard"), None)?)
+    let app_menu = SubmenuBuilder::new(app, "StarBox")
+        .item(&PredefinedMenuItem::about(app, Some("About StarBox"), None)?)
         .separator()
         .item(&PredefinedMenuItem::services(app, None)?)
         .separator()
@@ -74,7 +74,7 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
 
 fn wait_for_server() {
     // Poll /api/health until our server answers (or ~5s pass) instead of a
-    // blind sleep; also verifies whatever holds the port is really StarYard.
+    // blind sleep; also verifies whatever holds the port is really StarBox.
     use std::io::{Read, Write};
     for _ in 0..50 {
         if let Ok(mut stream) =
@@ -85,13 +85,13 @@ fn wait_for_server() {
                 b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
             );
             let mut buf = String::new();
-            if stream.read_to_string(&mut buf).is_ok() && buf.contains("\"staryard\"") {
+            if stream.read_to_string(&mut buf).is_ok() && buf.contains("\"starbox\"") {
                 return;
             }
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    eprintln!("StarYard: server did not answer on 127.0.0.1:{PORT} — is another app using the port?");
+    eprintln!("StarBox: server did not answer on 127.0.0.1:{PORT} — is another app using the port?");
 }
 
 fn open_external(url: &str) {
@@ -105,10 +105,10 @@ fn open_external(url: &str) {
 }
 
 fn main() {
-    // Serve the catalog on loopback in the background. If another StarYard
+    // Serve the catalog on loopback in the background. If another StarBox
     // (CLI or desktop) already holds the port, reuse it.
     std::thread::spawn(|| {
-        let _ = staryard::serve(PORT);
+        let _ = starbox::serve(PORT);
     });
     wait_for_server();
 
@@ -120,13 +120,13 @@ fn main() {
                 let action = event.id().as_ref();
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.eval(format!(
-                        "window.dispatchEvent(new CustomEvent('staryard-menu', {{detail: '{action}'}}))"
+                        "window.dispatchEvent(new CustomEvent('starbox-menu', {{detail: '{action}'}}))"
                     ));
                 }
             });
             let url = format!("http://127.0.0.1:{PORT}/").parse().expect("valid url");
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-                .title("StarYard")
+                .title("StarBox")
                 .inner_size(1280.0, 860.0)
                 .min_inner_size(720.0, 520.0)
                 .on_new_window(|url, _features| {
@@ -137,7 +137,7 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building StarYard")
+        .expect("error while building StarBox")
         .run(|app, event| {
             // macOS: clicking the Dock icon with no windows recreates one.
             if let tauri::RunEvent::Reopen { has_visible_windows, .. } = event {
@@ -145,7 +145,7 @@ fn main() {
                     if let Ok(url) = format!("http://127.0.0.1:{PORT}/").parse() {
                         let _ = WebviewWindowBuilder::new(
                             app, "main", WebviewUrl::External(url))
-                            .title("StarYard")
+                            .title("StarBox")
                             .inner_size(1280.0, 860.0)
                             .min_inner_size(720.0, 520.0)
                             .on_new_window(|url, _features| {

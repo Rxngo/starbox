@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build the StarYard desktop app (native window, no browser).
-# macOS: produces StarYard.app + .dmg under desktop/src-tauri/target/release/bundle/
+# Build the StarBox desktop app (native window, no browser).
+# macOS: produces StarBox.app + .dmg under desktop/src-tauri/target/release/bundle/
 # Requires: Rust (rustup) and Xcode Command Line Tools on macOS.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -27,13 +27,13 @@ case "$tauri_ver" in
 esac
 
 
-# App icon: the StarYard logo (static/staryard.svg) on an ink tile, built on
+# App icon: the StarBox logo (static/starbox.svg) on an ink tile, built on
 # Apple's macOS icon grid: a 1024px canvas with an 824px squircle centered
 # (100px margin) with continuous corners and a soft shadow underneath. The
 # square SVG lets `cargo tauri icon` rasterize every icon size.
 python3 - <<'PYEOF'
 import math, os, re
-src = open("static/staryard.svg").read()
+src = open("static/starbox.svg").read()
 vb = re.search(r'viewBox="([\d.\s]+)"', src).group(1).split()
 lw, lh = float(vb[2]), float(vb[3])
 inner = re.search(r"<svg[^>]*>(.*)</svg>\s*$", src, re.S).group(1)
@@ -102,5 +102,5 @@ cd desktop/src-tauri
 cargo tauri build
 echo
 echo "Done:"
-echo "  App: $(pwd)/target/release/bundle/macos/StarYard.app"
+echo "  App: $(pwd)/target/release/bundle/macos/StarBox.app"
 echo "  DMG: $(pwd)/target/release/bundle/dmg/"

@@ -1,17 +1,17 @@
-# AGENTS.md — StarYard
+# AGENTS.md — StarBox
 
 Guidance for AI agents (and humans) working in this repo.
 
 ## What this is
 
-StarYard: a local-first catalog of a user's GitHub starred projects,
+StarBox: a local-first catalog of a user's GitHub starred projects,
 auto-categorized by purpose, with triage/bulk/health/rediscovery tooling.
 Rust backend + single-file embedded UI + optional Tauri desktop shell.
-No account, no telemetry, no cloud. State lives in `~/.staryard/state.json`.
+No account, no telemetry, no cloud. State lives in `~/.starbox/state.json`.
 
 ## Installing for a user
 
-If a user asks you to install StarYard, follow `INSTALL.md` — in particular,
+If a user asks you to install StarBox, follow `INSTALL.md` — in particular,
 **ask whether they want the standalone desktop app or the browser version**
 before building anything, and don't install toolchains without their OK.
 
@@ -34,12 +34,12 @@ build-macos.sh         standalone binary (native or universal via lipo)
 ```bash
 cargo test --release     # unit tests (categorization, install detection, state)
 cargo run --release      # browser UI at http://127.0.0.1:7878 (--port to change)
-staryard search <query>  # CLI over ~/.staryard/state.json (also list/show/stats/categories/changes)
-staryard mcp             # MCP server over stdio for coding agents
+starbox search <query>   # CLI over ~/.starbox/state.json (also list/show/stats/categories/changes)
+starbox mcp              # MCP server over stdio for coding agents
 ./build-desktop.sh       # desktop app (macOS; needs Xcode CLT + tauri-cli)
 ```
 
-Env: `PORT`, `STARYARD_DATA_DIR`, `STARYARD_GITHUB_CLIENT_ID`, `GITHUB_TOKEN`.
+Env: `PORT`, `STARBOX_DATA_DIR`, `STARBOX_GITHUB_CLIENT_ID`, `GITHUB_TOKEN`.
 
 ## Invariants — don't break these
 
@@ -69,7 +69,7 @@ Env: `PORT`, `STARYARD_DATA_DIR`, `STARYARD_GITHUB_CLIENT_ID`, `GITHUB_TOKEN`.
 ## Verifying UI changes
 
 Screenshot the real UI before claiming a visual change works. Sample data can
-be injected via localStorage (`staryard.repos`, `staryard.source`) in a
+be injected via localStorage (`starbox.repos`, `starbox.source`) in a
 headless browser; check 1440px, 1024px, and 390px widths, plus triage
 overlay and select mode if touched.
 

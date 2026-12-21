@@ -1,4 +1,4 @@
-// StarYard — your GitHub stars, organized into a catalog by purpose.
+// StarBox — your GitHub stars, organized into a catalog by purpose.
 //
 // One native binary, no Electron, no account, no telemetry.
 // The Rust server fetches + enriches repos from the GitHub API,
@@ -18,7 +18,7 @@ use tiny_http::{Header, Method, Response, Server, StatusCode};
 
 // The UI is embedded at compile time — the shipped binary is fully self-contained.
 const INDEX_HTML: &str = include_str!("../static/index.html.tmpl");
-const LOGO_SVG: &str = include_str!("../static/staryard.svg");
+const LOGO_SVG: &str = include_str!("../static/starbox.svg");
 const CACHE_TTL: Duration = Duration::from_secs(3600);
 const MAX_STARRED_PAGES: u32 = 10; // 100/page -> up to 1,000 starred repos
 const MAX_LIST_REPOS: usize = 500;
@@ -57,12 +57,12 @@ struct Repo {
     near_category: String,
 }
 
-/// Where persistent state lives: $STARYARD_DATA_DIR, else ~/.staryard.
+/// Where persistent state lives: $STARBOX_DATA_DIR, else ~/.starbox.
 /// Holds catalog + notes/tags/status/overrides so they survive browser
 /// clears and follow you between machines. The GitHub token is never
 /// stored here — it stays in the browser.
 fn data_dir() -> std::path::PathBuf {
-    if let Ok(d) = std::env::var("STARYARD_DATA_DIR") {
+    if let Ok(d) = std::env::var("STARBOX_DATA_DIR") {
         if !d.trim().is_empty() {
             return std::path::PathBuf::from(d);
         }
@@ -70,7 +70,7 @@ fn data_dir() -> std::path::PathBuf {
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
         .unwrap_or_else(|_| ".".into());
-    std::path::PathBuf::from(home).join(".staryard")
+    std::path::PathBuf::from(home).join(".starbox")
 }
 
 fn state_path() -> std::path::PathBuf {
@@ -255,10 +255,10 @@ fn write_state_in(body: &str, dir: &std::path::Path) -> Result<Value, (u16, Stri
 
 /// GitHub OAuth device flow (optional). Register a free OAuth app at
 /// github.com/settings/developers, enable "Device flow", then run with
-/// STARYARD_GITHUB_CLIENT_ID=<client id>. No client secret needed; the
+/// STARBOX_GITHUB_CLIENT_ID=<client id>. No client secret needed; the
 /// resulting token is handed to the browser and never stored server-side.
 fn oauth_client_id() -> Option<String> {
-    std::env::var("STARYARD_GITHUB_CLIENT_ID").ok()
+    std::env::var("STARBOX_GITHUB_CLIENT_ID").ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
 }
@@ -268,7 +268,7 @@ fn github_post_form(url: &str, form: &[(&str, &str)]) -> Result<Value, (u16, Str
         .map(|(k, v)| format!("{k}={}", url_encode(v)))
         .collect::<Vec<_>>().join("&");
     let mut resp = agent().post(url)
-        .header("User-Agent", concat!("StarYard/", env!("CARGO_PKG_VERSION")))
+        .header("User-Agent", concat!("StarBox/", env!("CARGO_PKG_VERSION")))
         .header("Accept", "application/json")
         .header("Content-Type", "application/x-www-form-urlencoded")
         .send(body.as_str())
@@ -291,7 +291,7 @@ fn url_encode(s: &str) -> String {
 
 fn oauth_start() -> Result<Value, (u16, String)> {
     let client_id = oauth_client_id().ok_or((501,
-        "OAuth is not configured. Register a free OAuth app at github.com/settings/developers (enable Device flow), then restart StarYard with STARYARD_GITHUB_CLIENT_ID=<your client id>.".to_string()))?;
+        "OAuth is not configured. Register a free OAuth app at github.com/settings/developers (enable Device flow), then restart StarBox with STARBOX_GITHUB_CLIENT_ID=<your client id>.".to_string()))?;
     let data = github_post_form("https://github.com/login/device/code",
         &[("client_id", &client_id), ("scope", "user")])?;
     if let Some(err) = data.get("error").and_then(|v| v.as_str()) {
@@ -342,7 +342,7 @@ fn oauth_poll(body: &str) -> Result<Value, (u16, String)> {
     }
 }
 
-const USAGE: &str = "StarYard — your GitHub stars, organized.\n\nUSAGE:\n  staryard [--port 7878]        serve the UI\n  staryard search <query>       search your catalog (operators supported)\n  staryard list [--category X] [--status want] [--limit N]\n  staryard show <owner/repo>    project details + your notes\n  staryard categories|stats|changes\n  staryard mcp                  MCP server over stdio for coding agents\n\nENV:\n  PORT           port to listen on (default 7878)\n  STARYARD_DATA_DIR  where state.json lives (default ~/.staryard)\n  STARYARD_GITHUB_CLIENT_ID  OAuth app client id for Connect GitHub\n  GITHUB_TOKEN   optional token for higher GitHub API rate limits\n                 (or paste one in the UI — it stays in your browser)";
+const USAGE: &str = "StarBox — your GitHub stars, organized.\n\nUSAGE:\n  starbox [--port 7878]        serve the UI\n  starbox search <query>       search your catalog (operators supported)\n  starbox list [--category X] [--status want] [--limit N]\n  starbox show <owner/repo>    project details + your notes\n  starbox categories|stats|changes\n  starbox mcp                  MCP server over stdio for coding agents\n\nENV:\n  PORT           port to listen on (default 7878)\n  STARBOX_DATA_DIR  where state.json lives (default ~/.starbox)\n  STARBOX_GITHUB_CLIENT_ID  OAuth app client id for Connect GitHub\n  GITHUB_TOKEN   optional token for higher GitHub API rate limits\n                 (or paste one in the UI — it stays in your browser)";
 
 #[derive(Debug, PartialEq)]
 enum Command {
@@ -485,13 +485,13 @@ fn main() {
         Ok(MainAction::Serve { port }) => {
             if let Err(e) = serve(port) {
                 eprintln!("Could not listen on 127.0.0.1:{port}: {e}");
-                eprintln!("Is another StarYard already running? Try: staryard --port 7879");
+                eprintln!("Is another StarBox already running? Try: starbox --port 7879");
                 std::process::exit(1);
             }
         }
-        // CLI / MCP subcommands read ~/.staryard/state.json directly.
+        // CLI / MCP subcommands read ~/.starbox/state.json directly.
         Ok(MainAction::Run(cmd)) => std::process::exit(cli(&cmd)),
-        Ok(MainAction::Version) => println!("staryard {}", env!("CARGO_PKG_VERSION")),
+        Ok(MainAction::Version) => println!("starbox {}", env!("CARGO_PKG_VERSION")),
         Ok(MainAction::Help) => println!("{USAGE}"),
         Err(e) => {
             eprintln!("error: {e}\n\n{USAGE}");
@@ -500,7 +500,7 @@ fn main() {
     }
 }
 
-/// Run the StarYard server on 127.0.0.1:`port` forever. Shared by the CLI
+/// Run the StarBox server on 127.0.0.1:`port` forever. Shared by the CLI
 /// binary and the desktop app (which serves the same UI in a native window).
 pub fn serve(port: u16) -> std::io::Result<()> {
     let addr = format!("127.0.0.1:{port}");
@@ -519,7 +519,7 @@ pub fn serve(port: u16) -> std::io::Result<()> {
     })?);
     let cache: Cache = Arc::new(Mutex::new(HashMap::new()));
 
-    println!("⭐ StarYard is running at http://{addr}");
+    println!("⭐ StarBox is running at http://{addr}");
     println!("   State (catalog, notes, tags) persists in {}", state_path().display());
     println!("   Enter a GitHub username, or paste a list of repos. Ctrl+C to stop.");
 
@@ -527,7 +527,7 @@ pub fn serve(port: u16) -> std::io::Result<()> {
         if ACTIVE_HANDLERS.fetch_add(1, Ordering::SeqCst) >= MAX_HANDLERS {
             ACTIVE_HANDLERS.fetch_sub(1, Ordering::SeqCst);
             let _ = request.respond(
-                json_response(json!({"error": "StarYard is busy — try again in a moment."}))
+                json_response(json!({"error": "StarBox is busy — try again in a moment."}))
                     .with_status_code(StatusCode(503)),
             );
             continue;
@@ -603,7 +603,7 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
     };
     if !host_ok || !origin_ok {
         let _ = req.respond(
-            json_response(json!({"error": "Forbidden: StarYard only answers its own local UI."}))
+            json_response(json!({"error": "Forbidden: StarBox only answers its own local UI."}))
                 .with_status_code(StatusCode(403)),
         );
         return;
@@ -626,7 +626,7 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
     let result: Result<Response<std::io::Cursor<Vec<u8>>>, (u16, String)> = match (req.method(), path.as_str()) {
         (Method::Get, "/") | (Method::Get, "/index.html") | (Method::Head, "/") => Ok(html_response(INDEX_HTML)),
         (Method::Get, "/logo.svg") | (Method::Head, "/logo.svg") => Ok(svg_response(LOGO_SVG)),
-        (Method::Get, "/api/health") => Ok(json_response(json!({"ok": true, "app": "staryard"}))),
+        (Method::Get, "/api/health") => Ok(json_response(json!({"ok": true, "app": "starbox"}))),
         (Method::Get, "/api/state") => Ok(json_response(read_state())),
         (Method::Get, "/api/oauth/status") => Ok(json_response(
             json!({"configured": oauth_client_id().is_some()}))),
@@ -690,7 +690,7 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
 // ---------- GitHub fetching ----------
 
 /// One shared agent: connection pooling across calls. PlatformVerifier checks
-/// certificates against the OS trust store, so StarYard also works behind
+/// certificates against the OS trust store, so StarBox also works behind
 /// corporate/sandboxed proxies with their own CA. Proxy env vars are honored.
 fn agent() -> ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
@@ -725,7 +725,7 @@ fn agent() -> ureq::Agent {
 
 /// ETag cache: GitHub 304 responses to authorized conditional requests don't
 /// count against the rate limit, so repeat refreshes are near-free. Persisted
-/// in ~/.staryard/cache.json (0600) so it survives restarts. Keyed by URL +
+/// in ~/.starbox/cache.json (0600) so it survives restarts. Keyed by URL +
 /// a hash of the token, so private data never crosses accounts.
 struct EtagEntry { etag: String, body: Value, at: Instant, last_page: Option<u32> }
 fn etag_cache() -> &'static Mutex<HashMap<String, EtagEntry>> {
@@ -872,7 +872,7 @@ fn github_get_full(url: &str, token: Option<&str>, star_json: bool, force: bool)
     };
     let mut request = agent
         .get(url)
-        .header("User-Agent", concat!("StarYard/", env!("CARGO_PKG_VERSION")))
+        .header("User-Agent", concat!("StarBox/", env!("CARGO_PKG_VERSION")))
         .header("Accept", accept)
         .header("X-GitHub-Api-Version", "2022-11-28");
     if let Some(t) = token {
@@ -953,7 +953,7 @@ fn github_get_text(url: &str, token: Option<&str>, accept: &str) -> Result<Strin
     let agent = agent();
     let mut request = agent
         .get(url)
-        .header("User-Agent", concat!("StarYard/", env!("CARGO_PKG_VERSION")))
+        .header("User-Agent", concat!("StarBox/", env!("CARGO_PKG_VERSION")))
         .header("Accept", accept)
         .header("X-GitHub-Api-Version", "2022-11-28");
     if let Some(tok) = token {
@@ -1021,7 +1021,7 @@ fn theme_from_link(link: &str) -> Result<Value, (u16, String)> {
     let target = vscodethemes_link(link)?;
     let mut resp = agent()
         .get(&target)
-        .header("User-Agent", concat!("StarYard/", env!("CARGO_PKG_VERSION")))
+        .header("User-Agent", concat!("StarBox/", env!("CARGO_PKG_VERSION")))
         .header("Accept", "application/json")
         .call()
         .map_err(|_| (502, "Could not reach vscodethemes.com. Check your connection and try again.".to_string()))?;
@@ -1345,7 +1345,7 @@ fn enrich_graphql(names: &[String], token: &str) -> GraphqlOutcome {
         let agent = agent();
         let mut resp = match agent
             .post("https://api.github.com/graphql")
-            .header("User-Agent", concat!("StarYard/", env!("CARGO_PKG_VERSION")))
+            .header("User-Agent", concat!("StarBox/", env!("CARGO_PKG_VERSION")))
             .header("Authorization", &format!("Bearer {}", token.trim()))
             .send_json(json!({"query": query}))
         {
@@ -1495,7 +1495,7 @@ fn releases(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
     Ok(json!({"releases": out, "invalid": invalid, "truncated": truncated}))
 }
 
-/// POST /api/export {"filename": "staryard-catalog.json", "content": "..."}
+/// POST /api/export {"filename": "starbox-catalog.json", "content": "..."}
 /// Writes into ~/Downloads and returns the path. Blob-URL downloads no-op
 /// in WKWebView, so the desktop app exports through here; the browser UI
 /// falls back to a normal download if this fails.
@@ -1548,7 +1548,7 @@ fn graphql(token: &str, query: &str, variables: Value)
     let agent = agent();
     let mut resp = agent
         .post("https://api.github.com/graphql")
-        .header("User-Agent", concat!("StarYard/", env!("CARGO_PKG_VERSION")))
+        .header("User-Agent", concat!("StarBox/", env!("CARGO_PKG_VERSION")))
         .header("Authorization", &format!("Bearer {}", token.trim()))
         .send_json(json!({"query": query, "variables": variables}))
         .map_err(|e| format!("Could not reach api.github.com: {e}"))?;
@@ -1601,7 +1601,7 @@ fn unstar(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
                     let agent = agent();
                     let url = format!("https://api.github.com/user/starred/{name}");
                     match agent.delete(&url)
-                        .header("User-Agent", concat!("StarYard/", env!("CARGO_PKG_VERSION")))
+                        .header("User-Agent", concat!("StarBox/", env!("CARGO_PKG_VERSION")))
                         .header("Authorization", &format!("Bearer {}", token.trim()))
                         .header("Accept", "application/vnd.github+json")
                         .call()
@@ -1623,9 +1623,9 @@ fn unstar(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
 }
 
 /// POST /api/lists-sync {"items": [{"repo": "owner/repo", "category": "AI & ML"}]}
-/// Mirrors StarYard categories into native GitHub Lists. NOTE:
+/// Mirrors StarBox categories into native GitHub Lists. NOTE:
 /// updateUserListsForItem replaces an item's entire list membership, so a
-/// synced repo ends up in exactly its StarYard category list. Needs a token
+/// synced repo ends up in exactly its StarBox category list. Needs a token
 /// with `user` scope. Lists cap at 32 per user on GitHub's side.
 fn lists_sync(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
     let token = token.ok_or((401,
@@ -1676,7 +1676,7 @@ fn lists_sync(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
     for cat in &cats {
         if list_ids.contains_key(&cat.to_lowercase()) { continue; }
         let (data, _) = graphql(token,
-            "mutation($name: String!) { createUserList(input: {name: $name, description: \"Organized by StarYard\", isPrivate: true}) { list { id } } }",
+            "mutation($name: String!) { createUserList(input: {name: $name, description: \"Organized by StarBox\", isPrivate: true}) { list { id } } }",
             json!({"name": cat})).map_err(|e| (502, format!("Creating list {cat}: {e}")))?;
         let id = data.pointer("/createUserList/list/id").and_then(|v| v.as_str())
             .ok_or((502, format!("Creating list {cat}: no id returned")))?;
@@ -2330,7 +2330,7 @@ fn json_response(value: Value) -> Response<std::io::Cursor<Vec<u8>>> {
 }
 
 // ---------- CLI + MCP agent access ----------
-// Reads ~/.staryard/state.json directly; no server needed. MCP is JSON-RPC
+// Reads ~/.starbox/state.json directly; no server needed. MCP is JSON-RPC
 // 2.0 over stdio (initialize / tools/list / tools/call), hand-rolled to keep
 // the dependency list tiny.
 
@@ -2665,7 +2665,7 @@ fn triaged_count(state: &Value) -> usize {
 
 #[cfg(unix)]
 unsafe fn libc_signal_pipe() {
-    // Rust ignores SIGPIPE; restore default so `staryard list | head`
+    // Rust ignores SIGPIPE; restore default so `starbox list | head`
     // exits quietly instead of panicking on EPIPE.
     extern "C" { fn signal(signum: i32, handler: usize) -> usize; }
     signal(13, 0); // SIGPIPE, SIG_DFL
@@ -2675,7 +2675,7 @@ fn cli(cmd: &Command) -> i32 {
     let state = load_state();
     let repos = state_repos(&state);
     if repos.is_empty() && *cmd != Command::Mcp {
-        eprintln!("No catalog yet at {}. Load your stars in StarYard first.", state_path().display());
+        eprintln!("No catalog yet at {}. Load your stars in StarBox first.", state_path().display());
         return 1;
     }
     match cmd {
@@ -2754,7 +2754,7 @@ fn cli(cmd: &Command) -> i32 {
 fn mcp_tools() -> Value {
     json!([
         {"name": "search_stars",
-         "description": "Search the user's StarYard catalog of GitHub starred projects. Operators (combine freely, prefix any with - to negate, e.g. -cat:games): lang:rust, cat:ai, cat:dev-tools, topic:llm, owner:torvalds, license:mit, status:want, status:using, status:reference, status:dead, tag:self-host, health:active, health:quiet, health:stale, health:archived, stars:>1000, stars:<=50, is:archived, is:fork, is:self-hosted, is:uncertain (close auto-categorization), has:note, has:tag, has:status, has:license, has:homepage, no:note, no:tag, no:status, no:license, no:homepage, updated:<90d (pushed within 90 days), updated:>365d (stale), starred:<30d. Quoted phrases match literally: \"self hosted\". Plain words match name, description, topics, category, language, notes, and tags.",
+         "description": "Search the user's StarBox catalog of GitHub starred projects. Operators (combine freely, prefix any with - to negate, e.g. -cat:games): lang:rust, cat:ai, cat:dev-tools, topic:llm, owner:torvalds, license:mit, status:want, status:using, status:reference, status:dead, tag:self-host, health:active, health:quiet, health:stale, health:archived, stars:>1000, stars:<=50, is:archived, is:fork, is:self-hosted, is:uncertain (close auto-categorization), has:note, has:tag, has:status, has:license, has:homepage, no:note, no:tag, no:status, no:license, no:homepage, updated:<90d (pushed within 90 days), updated:>365d (stale), starred:<30d. Quoted phrases match literally: \"self hosted\". Plain words match name, description, topics, category, language, notes, and tags.",
          "inputSchema": {"type": "object", "properties": {
              "query": {"type": "string"},
              "limit": {"type": "integer", "default": 20}},
@@ -2865,7 +2865,7 @@ fn mcp_serve() -> i32 {
                     _ => "2024-11-05",
                 },
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "staryard", "version": env!("CARGO_PKG_VERSION")},
+                "serverInfo": {"name": "starbox", "version": env!("CARGO_PKG_VERSION")},
             })),
             "ping" => Some(json!({})),
             "tools/list" => Some(json!({"tools": mcp_tools()})),
@@ -2973,7 +2973,7 @@ mod tests {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let dir = std::env::temp_dir()
-            .join(format!("staryard-test-{tag}-{}-{nanos}", std::process::id()));
+            .join(format!("starbox-test-{tag}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }

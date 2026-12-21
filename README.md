@@ -1,6 +1,6 @@
-# ⭐ StarYard
+# ⭐ StarBox
 
-**Your GitHub stars, organized.** StarYard pulls every project you've starred,
+**Your GitHub stars, organized.** StarBox pulls every project you've starred,
 enriches each one (logo, description, stars, language, topics, license,
 health), and sorts them by what they're for: AI & ML, Emulation, Games,
 Dev Tools, Web & Frontend, Mobile, Security, Data & Databases,
@@ -9,7 +9,7 @@ Finance & Business, Learning & Lists, Other — plus your own categories.
 
 Native macOS-style Rust app (split-view sidebar, integrated toolbar).
 Local-first: no account, no telemetry, no cloud. Your catalog, notes, tags,
-and statuses live in `~/.staryard/state.json` — a file you own.
+and statuses live in `~/.starbox/state.json` — a file you own.
 
 > Screenshots: `preview.png` (catalog) and `preview-triage.png` (triage)
 > ship in the source zip. (The repo sync is text-only, so images aren't
@@ -27,10 +27,10 @@ cargo run --release  # or single binary + browser UI at http://127.0.0.1:7878
 ```
 
 Needs [Rust](https://rustup.rs) once. Both modes share the same server, UI,
-and `~/.staryard` state. The desktop bundle is unsigned/unnotarized (fine
+and `~/.starbox` state. The desktop bundle is unsigned/unnotarized (fine
 built yourself; a shared `.dmg` trips Gatekeeper), and a Finder-launched
 `.app` inherits no shell env — paste a token in the UI there instead of
-using `GITHUB_TOKEN` / `STARYARD_GITHUB_CLIENT_ID`.
+using `GITHUB_TOKEN` / `STARBOX_GITHUB_CLIENT_ID`.
 
 ## Fill it
 
@@ -68,11 +68,11 @@ using `GITHUB_TOKEN` / `STARYARD_GITHUB_CLIENT_ID`.
   membership, so synced repos land in exactly their category list);
   **Unstar** removes stars for real.
 - **Auto-refresh** — catalogs older than 24h refresh quietly on open.
-- **Agent access** — `staryard mcp` serves MCP over stdio
+- **Agent access** — `starbox mcp` serves MCP over stdio
   (`search_stars`, `list_categories`, `get_project`, `catalog_stats`,
   `recent_changes`); CLI subcommands `search|list|show|categories|stats|
   changes` read the same state. Claude Code:
-  `claude mcp add staryard -- /path/to/staryard mcp`
+  `claude mcp add starbox -- /path/to/starbox mcp`
 
 Personal data is keyed by GitHub's stable repo ID, so notes survive renames.
 
@@ -91,7 +91,7 @@ near-free.
 src/main.rs            backend: fetch/enrich, categorization, state, OAuth
 src/lib.rs             exposes serve() for the desktop shell
 static/index.html.tmpl the whole UI, embedded in the binary
-static/staryard.svg    the logo, embedded in the binary and served at /logo.svg
+static/starbox.svg     the logo, embedded in the binary and served at /logo.svg
 desktop/               Tauri shell around the same server + UI
 ```
 

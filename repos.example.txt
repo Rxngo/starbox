@@ -1,4 +1,4 @@
-# Paste a list like this into StarYard's "Paste a list" tab.
+# Paste a list like this into StarBox's "Paste a list" tab.
 # owner/repo or full GitHub URLs both work.
 ollama/ollama
 openai/whisper

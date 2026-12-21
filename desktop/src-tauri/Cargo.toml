@@ -1,14 +1,14 @@
 [package]
-name = "staryard-desktop"
+name = "starbox-desktop"
 version = "2.20.0"
 edition = "2021"
-description = "StarYard desktop app — your GitHub stars, organized"
+description = "StarBox desktop app — your GitHub stars, organized"
 
 # Detached from any parent workspace; build with build-desktop.sh.
 [workspace]
 
 [dependencies]
-staryard = { path = "../.." }
+starbox = { path = "../.." }
 tauri = { version = "2", features = [] }
 
 [build-dependencies]
