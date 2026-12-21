@@ -130,12 +130,15 @@
   .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(308px,100%),1fr));gap:16px}
   @media(min-width:1500px){.grid{grid-template-columns:repeat(auto-fill,minmax(320px,1fr))}}
   .grid.list{grid-template-columns:1fr;gap:8px}
-  .grid.list .card{padding:16px;gap:8px}
+  .grid.list .card{padding:16px;gap:8px;contain-intrinsic-block-size:auto 180px}
   .grid.list .desc{-webkit-line-clamp:1;min-height:0}
   .grid.list .topics{display:none}
   .grid.list .personal .note{-webkit-line-clamp:1}
+  /* Off-screen cards skip layout and paint; the intrinsic size keeps the
+     scrollbar steady until a card is first rendered. */
   .card{background:var(--card);border:1px solid var(--line);border-radius:16px;
     padding:20px;display:flex;flex-direction:column;gap:12px;
+    content-visibility:auto;contain-intrinsic-block-size:auto 280px;
     transition:background 140ms var(--ease),border-color 140ms var(--ease)}
   .card:hover{background:var(--hover);border-color:rgba(238,240,245,.16)}
   .card .top{display:flex;gap:12px;align-items:center}
@@ -662,7 +665,7 @@ const SAMPLE = ["ollama/ollama","openai/whisper","dolphin-emu/dolphin","RPCS3/rp
   "syncthing/syncthing","godotengine/godot","facebook/react","microsoft/vscode",
   "postgres/postgres","localsend/localsend","ventoy/Ventoy","KDE/kdeconnect-kde"];
 
-let repos = [], source = "", activeCat = "", activeCollection = null;
+let repos = [], source = "", activeCat = "", activeCollection = null, lastFilterKey = null;
 function readJSON(key, fallback){
   try{
     const v = JSON.parse(localStorage.getItem(key) || "null");
@@ -1183,6 +1186,14 @@ function render(){
     matchesQuery(r, query);
   });
   const sort = $("sort").value;
+  // A new search, filter or sort shows a new result list from the top. A
+  // re-render that keeps the same filters (Show More, drawer close, triage)
+  // keeps the current scroll position.
+  const filterKey = [activeCat, activeCollection || "", query, langSel.value, healthSel, statusSel, sort].join("\u0001");
+  if(filterKey !== lastFilterKey){
+    lastFilterKey = filterKey;
+    if($("scroll")) $("scroll").scrollTop = 0;
+  }
   shown.sort((a,b) =>
     sort === "name" ? a.name.localeCompare(b.name) :
     sort === "updated" ? (b.pushed_at || "").localeCompare(a.pushed_at || "") :

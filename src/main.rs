@@ -723,7 +723,7 @@ fn agent() -> ureq::Agent {
 /// count against the rate limit, so repeat refreshes are near-free. Persisted
 /// in ~/.staryard/cache.json (0600) so it survives restarts. Keyed by URL +
 /// a hash of the token, so private data never crosses accounts.
-struct EtagEntry { etag: String, body: Value, at: Instant }
+struct EtagEntry { etag: String, body: Value, at: Instant, last_page: Option<u32> }
 fn etag_cache() -> &'static Mutex<HashMap<String, EtagEntry>> {
     static CACHE: OnceLock<Mutex<HashMap<String, EtagEntry>>> = OnceLock::new();
     CACHE.get_or_init(|| {
@@ -736,6 +736,7 @@ fn etag_cache() -> &'static Mutex<HashMap<String, EtagEntry>> {
                     {
                         map.insert(k, EtagEntry {
                             etag: etag.to_string(), body: body.clone(),
+                            last_page: v.get("last").and_then(|p| p.as_u64()).map(|p| p as u32),
                             // Loaded entries revalidate on first use.
                             at: Instant::now().checked_sub(CACHE_TTL).unwrap_or_else(Instant::now),
                         });
@@ -764,7 +765,7 @@ fn save_etag_cache() {
     // every other handler waiting on the cache mutex.
     let snapshot = etag_cache().lock().ok().map(|map| {
         let obj: serde_json::Map<String, Value> = map.iter()
-            .map(|(k, e)| (k.clone(), json!({"etag": e.etag, "body": e.body})))
+            .map(|(k, e)| (k.clone(), json!({"etag": e.etag, "body": e.body, "last": e.last_page})))
             .collect();
         Value::Object(obj).to_string()
     });
@@ -801,10 +802,23 @@ fn save_etag_cache() {
     }
 }
 
-thread_local! {
-    /// When set, github_get revalidates with If-None-Match instead of
-    /// serving the fresh ETag entry (force-refresh).
-    static FORCE_REVALIDATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+/// Last page number from GitHub's `Link` header, e.g.
+/// `<...?per_page=100&page=2>; rel="next", <...?per_page=100&page=9>; rel="last"`.
+fn link_last_page(header: &str) -> Option<u32> {
+    header.split(',').find_map(|part| {
+        if !part.contains("rel=\"last\"") { return None; }
+        let bytes = part.as_bytes();
+        let mut from = 0;
+        while let Some(pos) = part[from..].find("page=") {
+            let at = from + pos;
+            if at == 0 || matches!(bytes[at - 1], b'?' | b'&' | b'<') {
+                let digits: String = part[at + 5..].chars().take_while(|c| c.is_ascii_digit()).collect();
+                return digits.parse::<u32>().ok().filter(|n| *n > 0);
+            }
+            from = at + 5;
+        }
+        None
+    })
 }
 
 /// Upstream bodies are untrusted size-wise: cap JSON reads well under
@@ -828,13 +842,20 @@ fn github_error_message(resp: &mut ureq::http::Response<ureq::Body>, code: u16) 
 }
 
 fn github_get(url: &str, token: Option<&str>, star_json: bool) -> Result<Value, (u16, String)> {
+    github_get_full(url, token, star_json, false).map(|(body, _)| body)
+}
+
+/// Same as github_get, plus the Link header's last page (paginated endpoints
+/// only). `force` revalidates a fresh ETag entry with If-None-Match instead
+/// of serving it (force-refresh).
+fn github_get_full(url: &str, token: Option<&str>, star_json: bool, force: bool)
+    -> Result<(Value, Option<u32>), (u16, String)> {
     let agent = agent();
     let key = etag_key(url, token);
-    let force = FORCE_REVALIDATE.with(|f| f.get());
     let cached_etag = {
         let map = etag_cache().lock().unwrap_or_else(|e| e.into_inner());
         match map.get(&key) {
-            Some(e) if !force && e.at.elapsed() < CACHE_TTL => return Ok(e.body.clone()),
+            Some(e) if !force && e.at.elapsed() < CACHE_TTL => return Ok((e.body.clone(), e.last_page)),
             Some(e) => Some(e.etag.clone()),
             None => None,
         }
@@ -861,11 +882,14 @@ fn github_get(url: &str, token: Option<&str>, star_json: bool) -> Result<Value, 
         .call()
         .map_err(|e| (502, format!("Could not reach api.github.com: {e}")))?;
     let code = resp.status().as_u16();
+    let resp_last = resp.headers().get("link")
+        .and_then(|v| v.to_str().ok()).and_then(link_last_page);
     if code == 304 {
         let mut map = etag_cache().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(e) = map.get_mut(&key) {
             e.at = Instant::now();
-            return Ok(e.body.clone());
+            if resp_last.is_some() { e.last_page = resp_last; }
+            return Ok((e.body.clone(), e.last_page));
         }
     }
     if (200..300).contains(&code) {
@@ -876,11 +900,11 @@ fn github_get(url: &str, token: Option<&str>, star_json: bool) -> Result<Value, 
         if let Some(etag) = etag {
             if let Ok(mut map) = etag_cache().lock() {
                 if map.len() > 2000 { map.clear(); }
-                map.insert(key, EtagEntry { etag, body: body.clone(), at: Instant::now() });
+                map.insert(key, EtagEntry { etag, body: body.clone(), at: Instant::now(), last_page: resp_last });
             }
             save_etag_cache();
         }
-        return Ok(body);
+        return Ok((body, resp_last));
     }
     let remaining = resp
         .headers()
@@ -1009,13 +1033,21 @@ fn detail(repo_ref: &str, token: Option<&str>, cache: &Cache) -> Result<Value, (
         return Ok(v);
     }
 
+    // README and latest release are independent: fetch both together so an
+    // uncached drawer opens after one round trip instead of two.
+    let readme_url = format!("https://api.github.com/repos/{name}/readme");
+    let release_url = format!("https://api.github.com/repos/{name}/releases/latest");
+    let (readme_result, release_result) = std::thread::scope(|scope| {
+        let readme = scope.spawn(|| github_get_text(&readme_url, token, "application/vnd.github.raw+json"));
+        let release = scope.spawn(|| github_get(&release_url, token, false));
+        (
+            readme.join().unwrap_or_else(|_| Err((500, "README fetch failed.".to_string()))),
+            release.join().unwrap_or_else(|_| Err((500, "Release fetch failed.".to_string()))),
+        )
+    });
     // A 404 README just means no README; rate limits / missing repos are real
     // errors and must not be cached as an empty success.
-    let readme = match github_get_text(
-        &format!("https://api.github.com/repos/{name}/readme"),
-        token,
-        "application/vnd.github.raw+json",
-    ) {
+    let readme = match readme_result {
         Ok(text) => text,
         Err((404, _)) => String::new(),
         Err(e) => return Err(e),
@@ -1030,11 +1062,6 @@ fn detail(repo_ref: &str, token: Option<&str>, cache: &Cache) -> Result<Value, (
         readme.clone()
     };
 
-    let release_result = github_get(
-        &format!("https://api.github.com/repos/{name}/releases/latest"),
-        token,
-        false,
-    );
     let release_ok = matches!(&release_result, Ok(_)) || matches!(&release_result, Err((404, _)));
     if readme.is_empty() && matches!(&release_result, Err((404, _))) {
         // No README and no releases: verify the repo exists at all before
@@ -1109,41 +1136,12 @@ fn starred(user: &str, token: Option<&str>, cache: &Cache, refresh: bool) -> Res
         }
     }
 
-    FORCE_REVALIDATE.with(|f| f.set(refresh));
-    let mut repos: Vec<Repo> = Vec::new();
-    let mut truncated = false;
-    for page in 1..=MAX_STARRED_PAGES {
-        let url = format!(
-            "https://api.github.com/users/{user}/starred?per_page=100&page={page}&sort=created&direction=desc"
-        );
-        let data = match github_get(&url, token, true) {
-            Ok(d) => d,
-            Err(e) if !repos.is_empty() => {
-                // Keep what we have; a transient page failure shouldn't
-                // discard hundreds of fetched stars.
-                let out = json!({
-                    "source": format!("starred by @{user}"),
-                    "count": repos.len(),
-                    "truncated": true,
-                    "errors": [{"input": format!("page {page}"), "error": e.1}],
-                    "repos": repos,
-                });
-                FORCE_REVALIDATE.with(|f| f.set(false));
-                return Ok(out);
-            }
-            Err(e) => {
-                FORCE_REVALIDATE.with(|f| f.set(false));
-                return Err(e);
-            }
-        };
-        let Some(items) = data.as_array().cloned() else {
-            FORCE_REVALIDATE.with(|f| f.set(false));
+    // Absorb one page into `repos`; true means the page was full (100 items).
+    fn absorb_page(data: &Value, repos: &mut Vec<Repo>) -> Result<bool, (u16, String)> {
+        let Some(items) = data.as_array() else {
             return Err((502, "GitHub sent an unexpected response shape.".to_string()));
         };
-        if items.is_empty() {
-            break;
-        }
-        for item in &items {
+        for item in items {
             // star+json wraps each repo: {starred_at, repo: {...}}
             if let Some(repo) = item.get("repo") {
                 let starred_at = item.get("starred_at").and_then(|v| v.as_str()).map(String::from);
@@ -1152,15 +1150,74 @@ fn starred(user: &str, token: Option<&str>, cache: &Cache, refresh: bool) -> Res
                 repos.push(to_repo(item, None));
             }
         }
-        if items.len() < 100 {
-            break;
-        }
-        if page == MAX_STARRED_PAGES {
-            truncated = true; // a full last page means there may be more
+        Ok(items.len() >= 100)
+    }
+    let page_url = |page: u32| format!(
+        "https://api.github.com/users/{user}/starred?per_page=100&page={page}&sort=created&direction=desc"
+    );
+    let mut repos: Vec<Repo> = Vec::new();
+    let mut truncated = false;
+
+    // Page 1 tells us how many pages exist (Link rel="last"). The remaining
+    // pages are independent, so they are fetched together: 10 pages cost one
+    // round trip instead of ten. Without a Link header, pages go one at a time.
+    let (first, link_last) = github_get_full(&page_url(1), token, true, refresh)?;
+    let mut full = absorb_page(&first, &mut repos)?;
+    let mut next_page = 2;
+    while full && next_page <= MAX_STARRED_PAGES {
+        let batch: Vec<(u32, Result<Value, (u16, String)>)> = match link_last {
+            Some(last) => {
+                let total = last.min(MAX_STARRED_PAGES);
+                truncated = last > MAX_STARRED_PAGES;
+                next_page = MAX_STARRED_PAGES + 1; // one parallel pass, then stop
+                if total < 2 {
+                    break;
+                }
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = (2..=total)
+                        .map(|page| {
+                            let url = page_url(page);
+                            scope.spawn(move || github_get_full(&url, token, true, refresh).map(|(v, _)| v))
+                        })
+                        .collect();
+                    handles.into_iter().zip(2..=total)
+                        .map(|(h, page)| (page, h.join().unwrap_or_else(|_| Err((500, "page fetch crashed".to_string())))))
+                        .collect()
+                })
+            }
+            None => {
+                let page = next_page;
+                next_page += 1;
+                vec![(page, github_get_full(&page_url(page), token, true, refresh).map(|(v, _)| v))]
+            }
+        };
+        for (page, result) in batch {
+            let data = match result {
+                Ok(d) => d,
+                Err(e) if !repos.is_empty() => {
+                    // Keep what we have; a transient page failure shouldn't
+                    // discard hundreds of fetched stars.
+                    let out = json!({
+                        "source": format!("starred by @{user}"),
+                        "count": repos.len(),
+                        "truncated": true,
+                        "errors": [{"input": format!("page {page}"), "error": e.1}],
+                        "repos": repos,
+                    });
+                    return Ok(out);
+                }
+                Err(e) => return Err(e),
+            };
+            full = absorb_page(&data, &mut repos)?;
+            if !full {
+                break;
+            }
+            if page == MAX_STARRED_PAGES {
+                truncated = true; // a full last page means there may be more
+            }
         }
     }
 
-    FORCE_REVALIDATE.with(|f| f.set(false));
     let out = json!({
         "source": format!("starred by @{user}"),
         "count": repos.len(),
@@ -3074,5 +3131,19 @@ mod tests {
         assert!(repo_matches(&state, &repos[0], "is:uncertain"));
         state["overrides"]["42"] = json!("Games");
         assert!(!repo_matches(&state, &repos[0], "is:uncertain"));
+    }
+
+    #[test]
+    fn parses_link_last_page() {
+        let header = "<https://api.github.com/user/starred?per_page=100&page=2>; rel=\"next\", \
+                      <https://api.github.com/user/starred?per_page=100&page=14>; rel=\"last\"";
+        assert_eq!(link_last_page(header), Some(14));
+        // Single-page: only a next link, or no Link header at all.
+        assert_eq!(link_last_page("<https://api.github.com/user/starred?page=2>; rel=\"next\""), None);
+        assert_eq!(link_last_page(""), None);
+        // `per_page=` must not be read as `page=`.
+        assert_eq!(link_last_page("<https://api.github.com/x?per_page=100>; rel=\"last\""), None);
+        assert_eq!(link_last_page("<https://api.github.com/x?page=7>; rel=\"last\""), Some(7));
+        assert_eq!(link_last_page("<https://api.github.com/x?page=0>; rel=\"last\""), None);
     }
 }
