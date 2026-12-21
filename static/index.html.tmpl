@@ -7,9 +7,9 @@
 <title>StarYard — your GitHub stars, organized</title>
 <link rel="icon" type="image/svg+xml" href="/logo.svg">
 <style>
-  /* Unslop pass (Dec 20, 2026): night-observatory ink ramp, one amber signal
-     (the star, the active count, the lead segment), neutral selection
-     surfaces, no rainbow dots, one 14px line-icon set, mono tabular counts,
+  /* Unslop pass (Dec 20, 2026): night-observatory ink ramp, amber signal
+     (the star, the active count), a muted per-category share bar, neutral
+     selection surfaces, one 14px line-icon set, mono tabular counts,
      4px grid. Direction: a calm, exact, nocturnal catalog for saved projects. */
   :root{
     color-scheme:dark;
@@ -75,8 +75,8 @@
     display:inline-flex;align-items:center;justify-content:center;
     font-weight:500;font-size:14px;cursor:pointer;white-space:nowrap;
     box-shadow:inset 0 1px 0 rgba(255,255,255,.12);
-    transition:background 140ms var(--ease),transform 140ms var(--ease)}
-  .btn:hover{background:#fff}
+    transition:background 140ms var(--ease),color 140ms var(--ease),transform 140ms var(--ease)}
+  .btn:hover{background:#b7410e;color:#fff;text-decoration:none}
   .btn:active{transform:scale(.98)}
   .btn.danger{color:#ff8f87}
   .btn.danger:hover{background:rgba(255,95,87,.14)}
@@ -85,7 +85,7 @@
   .btn.ghost:hover{background:var(--hover-raised)}
   .btn.ghost:active{background:var(--raised)}
   .btn.small{height:32px;padding:0 14px}
-  .btn:disabled{opacity:.5;cursor:default;transform:none}
+  .btn:disabled{opacity:.5;cursor:default;transform:none;pointer-events:none}
   .hint{color:var(--muted);font-size:13px;margin-top:12px}
   details{margin-top:16px;color:var(--muted);font-size:13px}
   summary{cursor:pointer;color:var(--secondary)}
@@ -97,7 +97,7 @@
     color:var(--muted);margin:24px 0 8px}
   .sharebar{display:flex;height:6px;border-radius:3px;overflow:hidden;gap:2px;margin-bottom:12px}
   .sharebar span{background:var(--raised);min-width:3px}
-  .sharebar span.lead{background:var(--accent)}
+  .sharebar span.lead{box-shadow:inset 0 0 0 1px rgba(255,255,255,.6)}
   aside h3:first-child{margin-top:0}
   .cat{display:flex;justify-content:space-between;align-items:center;width:100%;height:32px;
     background:none;border:0;color:var(--secondary);padding:0 10px;border-radius:8px;
@@ -659,6 +659,18 @@ const ICON_X = '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="current
 const CATEGORIES = ["AI & ML","Emulation","Games","Dev Tools","Web & Frontend","Mobile",
   "Security","Data & Databases","Media & Design","System & OS","Automation","Productivity",
   "Communication","Finance & Business","Learning & Lists","Other"];
+// One hue per category for the sidebar share bar, aligned with CATEGORIES;
+// custom categories get a stable hue from their name.
+const CAT_COLORS = ["#be7be0","#4dcbb6","#ea7b9c","#658ee2","#ea9757","#64c760",
+  "#e36d6d","#51b7d6","#e071b7","#8d8fb0","#98cc5c","#e4c858",
+  "#9476db","#5bc288","#d39cd3","#8c8e95"];
+function catColor(name){
+  const i = CATEGORIES.indexOf(name);
+  if(i >= 0) return CAT_COLORS[i];
+  let h = 0;
+  for(const ch of name) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  return "hsl(" + (h % 360) + " 55% 62%)";
+}
 const SAMPLE = ["ollama/ollama","openai/whisper","dolphin-emu/dolphin","RPCS3/rpcs3",
   "zed-industries/zed","BurntSushi/ripgrep","tauri-apps/tauri","immich-app/immich",
   "jellyfin/jellyfin","home-assistant/core","n8n-io/n8n","bitwarden/server",
@@ -1148,7 +1160,8 @@ function renderSidebar(){
           : "") + "</div>").join("");
     $("sharebar").innerHTML = cats.map(c =>
       '<span class="' + (c === activeCat ? "lead" : "") +
-      '" style="flex:' + (counts[c] || 0) + '" title="' + esc(c) + ": " + (counts[c] || 0) + '"></span>').join("");
+      '" style="flex:' + (counts[c] || 0) + ";background:" + catColor(c) +
+      '" title="' + esc(c) + ": " + (counts[c] || 0) + '"></span>').join("");
   }
   $("sharebar").style.display = repos.length ? "flex" : "none";
   syncSidebarActive();
