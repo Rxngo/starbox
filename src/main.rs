@@ -293,7 +293,7 @@ fn oauth_start() -> Result<Value, (u16, String)> {
     let client_id = oauth_client_id().ok_or((501,
         "OAuth is not configured. Register a free OAuth app at github.com/settings/developers (enable Device flow), then restart StarBox with STARBOX_GITHUB_CLIENT_ID=<your client id>.".to_string()))?;
     let data = github_post_form("https://github.com/login/device/code",
-        &[("client_id", &client_id), ("scope", "user")])?;
+        &[("client_id", &client_id), ("scope", "user public_repo")])?;
     if let Some(err) = data.get("error").and_then(|v| v.as_str()) {
         return Err((502, format!("GitHub OAuth error: {err}. Check the client id and that Device flow is enabled on the app.")));
     }
@@ -340,6 +340,48 @@ fn oauth_poll(body: &str) -> Result<Value, (u16, String)> {
         "" => Err((502, "GitHub OAuth returned neither a token nor an error. Try Connect again.".into())),
         other => Err((502, format!("GitHub OAuth error: {other}"))),
     }
+}
+
+/// Split GitHub's X-OAuth-Scopes header into scope names. Fine-grained
+/// tokens send no such header, so this is empty for them.
+fn parse_scopes(header: Option<&str>) -> Vec<String> {
+    header.unwrap_or("").split(',').map(str::trim)
+        .filter(|s| !s.is_empty()).map(String::from).collect()
+}
+
+/// What a classic token can do beyond reading: `user` unlocks GitHub Lists
+/// sync; `public_repo` (or `repo`) unlocks unstar.
+fn token_caps(scopes: &[String]) -> (bool, bool) {
+    let has = |want: &str| scopes.iter().any(|s| s == want);
+    (has("user"), has("public_repo") || has("repo"))
+}
+
+/// GET /api/token-check — confirm a pasted token works and say which
+/// write-back features it enables. The token is sent only to
+/// api.github.com and is never stored or logged.
+fn token_check(token: Option<&str>) -> Result<Value, (u16, String)> {
+    let token = token.ok_or((400, "Paste a token first.".to_string()))?;
+    let agent = agent();
+    let mut resp = agent.get("https://api.github.com/user")
+        .header("User-Agent", concat!("StarBox/", env!("CARGO_PKG_VERSION")))
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .header("Authorization", &format!("Bearer {}", token.trim()))
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| (502, format!("Could not reach api.github.com: {e}")))?;
+    let code = resp.status().as_u16();
+    if code == 401 {
+        return Err((401, "GitHub did not accept this token. It may be expired or copied wrong. Copy it again, or make a new token.".into()));
+    }
+    if !(200..300).contains(&code) {
+        return Err((code, github_error_message(&mut resp, code)));
+    }
+    let scopes = parse_scopes(resp.headers().get("x-oauth-scopes").and_then(|v| v.to_str().ok()));
+    let (can_lists, can_unstar) = token_caps(&scopes);
+    let body = read_json_capped(&mut resp, 64 * 1024)
+        .map_err(|e| (502, format!("GitHub sent something unreadable: {e}")))?;
+    let login = body.get("login").and_then(|v| v.as_str()).unwrap_or("");
+    Ok(json!({"ok": true, "login": login, "can_lists": can_lists, "can_unstar": can_unstar}))
 }
 
 const USAGE: &str = "StarBox — your GitHub stars, organized.\n\nUSAGE:\n  starbox [--port 7878]        serve the UI\n  starbox search <query>       search your catalog (operators supported)\n  starbox list [--category X] [--status want] [--limit N]\n  starbox show <owner/repo>    project details + your notes\n  starbox categories|stats|changes\n  starbox mcp                  MCP server over stdio for coding agents\n\nENV:\n  PORT           port to listen on (default 7878)\n  STARBOX_DATA_DIR  where state.json lives (default ~/.starbox)\n  STARBOX_GITHUB_CLIENT_ID  OAuth app client id for Connect GitHub\n  GITHUB_TOKEN   optional token for higher GitHub API rate limits\n                 (or paste one in the UI — it stays in your browser)";
@@ -630,6 +672,7 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
         (Method::Get, "/api/state") => Ok(json_response(read_state())),
         (Method::Get, "/api/oauth/status") => Ok(json_response(
             json!({"configured": oauth_client_id().is_some()}))),
+        (Method::Get, "/api/token-check") => token_check(token.as_deref()).map(json_response),
         (Method::Post, "/api/oauth/start") => oauth_start().map(json_response),
         (Method::Post, "/api/oauth/poll") => {
             read_json_body(&mut req, 1_000_000, "That request is too large (1 MB max).")
@@ -674,7 +717,7 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
         }
         (_, "/") | (_, "/index.html") | (_, "/api/health") | (_, "/api/starred")
         | (_, "/api/detail") | (_, "/api/enrich") | (_, "/api/releases") | (_, "/api/unstar") | (_, "/api/lists-sync") | (_, "/api/export") | (_, "/api/state")
-        | (_, "/api/oauth/status") | (_, "/api/oauth/start") | (_, "/api/oauth/poll") | (_, "/api/theme-link") | (_, "/logo.svg") => {
+        | (_, "/api/oauth/status") | (_, "/api/oauth/start") | (_, "/api/oauth/poll") | (_, "/api/token-check") | (_, "/api/theme-link") | (_, "/logo.svg") => {
             Err((405, "Method not allowed.".into()))
         }
         _ => Err((404, "Not found".into())),
@@ -918,7 +961,7 @@ fn github_get_full(url: &str, token: Option<&str>, star_json: bool, force: bool)
         .to_string();
     let msg = match code {
         404 => "Not found on GitHub (check the username / repo name).".to_string(),
-        401 => "GitHub rejected that token. Check it, or clear it and go tokenless.".to_string(),
+        401 => "GitHub rejected that token. It may be expired. Paste a new one in the sidebar under GitHub Token, or clear it to go tokenless.".to_string(),
         403 | 429 if remaining == "0" => {
             let reset = resp.headers().get("x-ratelimit-reset")
                 .and_then(|v| v.to_str().ok())
@@ -931,14 +974,14 @@ fn github_get_full(url: &str, token: Option<&str>, star_json: bool, force: bool)
                     format!(" It resets in about {mins} minute(s).")
                 })
                 .unwrap_or_default();
-            format!("GitHub API rate limit hit.{reset} Add a free GitHub token in the UI (Settings \u{2192} Developer settings \u{2192} Personal access tokens, no scopes needed for public data) to raise it from 60 to 5,000 requests/hour.")
+            format!("GitHub API rate limit hit.{reset} Open GitHub Token in the sidebar and click \"Create a token on GitHub\" to raise the limit from 60 to 5,000 requests/hour.")
         }
         403 | 429 => {
             // Secondary rate limit or abuse detection: retry-after present.
             let retry = resp.headers().get("retry-after")
                 .and_then(|v| v.to_str().ok()).map(String::from);
             match retry {
-                Some(secs) => format!("GitHub rate limit hit (secondary). Retry in about {secs} second(s), or add a token."),
+                Some(secs) => format!("GitHub rate limit hit (secondary). Retry in about {secs} second(s), or add a token under GitHub Token in the sidebar."),
                 None => github_error_message(&mut resp, code),
             }
         }
@@ -1355,7 +1398,7 @@ fn enrich_graphql(names: &[String], token: &str) -> GraphqlOutcome {
         let code = resp.status().as_u16();
         if code == 401 {
             return GraphqlOutcome::Fatal(401,
-                "GitHub rejected that token. Check it, or clear it and go tokenless.".into());
+                "GitHub rejected that token. It may be expired. Paste a new one in the sidebar under GitHub Token, or clear it to go tokenless.".into());
         }
         if code == 403 || code == 429 {
             let msg = github_error_message(&mut resp, code);
@@ -1382,7 +1425,7 @@ fn enrich_graphql(names: &[String], token: &str) -> GraphqlOutcome {
                 }
                 if msg.contains("Bad credentials") {
                     return GraphqlOutcome::Fatal(401,
-                        "GitHub rejected that token. Check it, or clear it and go tokenless.".into());
+                        "GitHub rejected that token. It may be expired. Paste a new one in the sidebar under GitHub Token, or clear it to go tokenless.".into());
                 }
             }
         }
@@ -1577,11 +1620,11 @@ fn graphql(token: &str, query: &str, variables: Value)
     Ok((json!({}), errors))
 }
 
-/// POST /api/unstar {"repos": ["owner/repo", ...]} — needs a token with
-/// star-write access (classic PAT `user` scope or OAuth).
+/// POST /api/unstar {"repos": ["owner/repo", ...]} — needs a classic token
+/// with `public_repo` (star-write) scope.
 fn unstar(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
     let token = token.ok_or((401,
-        "Unstarring needs a GitHub token with star-write access (classic PAT with `user` scope, or Connect GitHub).".to_string()))?;
+        "Unstarring needs a classic GitHub token with the public_repo box ticked. Add one under GitHub Token in the sidebar.".to_string()))?;
     let parsed: Value = serde_json::from_str(body)
         .map_err(|_| (400, "Send JSON like {\"repos\": [\"owner/repo\"]}".to_string()))?;
     let all_names: Vec<String> = parsed.get("repos").and_then(|v| v.as_array())
@@ -1629,7 +1672,7 @@ fn unstar(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
 /// with `user` scope. Lists cap at 32 per user on GitHub's side.
 fn lists_sync(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
     let token = token.ok_or((401,
-        "GitHub Lists sync needs a token with `user` scope (classic PAT) or Connect GitHub.".to_string()))?;
+        "GitHub Lists sync needs a classic GitHub token with the user box ticked. Add one under GitHub Token in the sidebar.".to_string()))?;
     let parsed: Value = serde_json::from_str(body)
         .map_err(|_| (400, "Send JSON like {\"items\": [{\"repo\": \"owner/repo\", \"category\": \"AI & ML\"}]}".to_string()))?;
     let raw_items: Vec<(String, String)> = parsed.get("items").and_then(|v| v.as_array())
@@ -3109,6 +3152,20 @@ mod tests {
         }
         assert_eq!(parse_token_header(Some(&"a".repeat(513))).unwrap_err().0, 400);
         assert!(parse_token_header(Some(&"a".repeat(512))).is_ok());
+    }
+
+    #[test]
+    fn oauth_scopes_to_capabilities() {
+        assert_eq!(parse_scopes(Some("user")), vec!["user".to_string()]);
+        assert_eq!(parse_scopes(Some("repo, public_repo ,")),
+                   vec!["repo".to_string(), "public_repo".to_string()]);
+        assert!(parse_scopes(Some("")).is_empty());
+        assert!(parse_scopes(None).is_empty());
+        assert_eq!(token_caps(&parse_scopes(Some("user,public_repo"))), (true, true));
+        assert_eq!(token_caps(&parse_scopes(Some("user"))), (true, false));
+        assert_eq!(token_caps(&parse_scopes(Some("public_repo"))), (false, true));
+        assert_eq!(token_caps(&parse_scopes(Some("repo"))), (false, true));
+        assert_eq!(token_caps(&[]), (false, false));
     }
 
     #[test]

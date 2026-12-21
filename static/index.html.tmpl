@@ -424,6 +424,33 @@
   .sidebar textarea{min-height:96px}
   .sidebar details{margin-top:12px;line-height:20px}
   .sidebar .hint{margin-top:8px;font-size:12px}
+  /* GitHub token guide: numbered steps stay visible after a catalog loads
+     (unlike the generic .hint, which hides then). */
+  #tokenBox summary{font-weight:500}
+  #tokenBox[open] summary{color:var(--text)}
+  .token-why{margin:8px 0 0;font-size:12px;line-height:17px;color:var(--muted)}
+  .token-steps{list-style:none;margin:10px 0 0;padding:0;counter-reset:tokstep}
+  .token-steps > li{position:relative;padding-left:26px;counter-increment:tokstep}
+  .token-steps > li + li{margin-top:10px}
+  .token-steps > li::before{content:counter(tokstep);position:absolute;left:0;top:0;
+    width:18px;height:18px;border-radius:50%;background:var(--deep);border:1px solid var(--line);
+    color:var(--secondary);font-size:11px;font-weight:500;
+    display:flex;align-items:center;justify-content:center;line-height:1}
+  .token-steps > li:first-child::before{top:7px}
+  .sidebar .importer .token-get{width:100%;margin-top:0}
+  .token-note{margin:8px 0 0;font-size:12px;line-height:17px;color:var(--muted)}
+  .token-note b{color:var(--secondary);font-weight:500}
+  .token-label{display:block;margin:0 0 6px;font-size:12px;line-height:17px;font-weight:500;color:var(--secondary)}
+  .token-msg{margin-top:8px;font-size:12px;line-height:17px;color:var(--muted)}
+  .token-msg:empty{display:none}
+  .token-msg.ok{color:var(--toast-ok-fg)}
+  .token-msg.err{color:var(--danger)}
+  .token-msg.warn{color:var(--health-quiet)}
+  .token-msg a{color:var(--accent-text)}
+  .sidebar .token-manual{margin-top:10px;line-height:17px;font-size:12px}
+  .token-manual summary{font-size:12px;color:var(--muted)}
+  .token-manual p{margin:6px 0 0;color:var(--muted)}
+  #oauthRow{margin-top:10px}
   .sidebar nav h3{margin:24px 8px 8px;line-height:16px}
   @media(min-width:861px){#cats,#collections{display:flex;flex-direction:column;gap:2px}}
   .sidebar .sharebar{margin:0 8px 8px}
@@ -558,10 +585,14 @@
     color:var(--muted);margin:20px 0 8px;line-height:16px}
   .theme-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px}
   .theme-item{position:relative;min-width:0}
-  .theme-opt{display:flex;flex-direction:column;gap:8px;width:100%;padding:8px;
+  /* A <button> cannot lay out flex children in WebKit (the desktop app's
+     webview); they shrink to fit. Keep the button a block and let this
+     inner span fill the card as a column flex container. */
+  .theme-opt{display:block;width:100%;padding:8px;
     background:var(--deep);border:1px solid var(--line);border-radius:12px;
     color:var(--text);cursor:pointer;text-align:left;font:inherit;
     transition:border-color 140ms var(--ease),background 140ms var(--ease)}
+  .theme-in{display:flex;flex-direction:column;gap:8px;width:100%;min-width:0}
   .theme-opt:hover{border-color:var(--line-hover)}
   .theme-opt.on{border-color:var(--picked-line);background:var(--card);
     box-shadow:0 0 0 1px var(--picked-line)}
@@ -671,17 +702,32 @@
         <button class="btn" id="loadList">Enrich This List</button>
         <button class="btn ghost" id="loadSample">Try a Sample List</button>
       </div>
-      <details>
-        <summary>GitHub Token (Optional)</summary>
-        <div class="hint" style="margin:8px 0">Raises the API rate limit 60 → 5,000/hr. Stored only in this browser.</div>
-        <label class="sr" for="token">GitHub token</label>
-        <input type="password" id="token" placeholder="ghp_…" autocomplete="off" spellcheck="false">
-        <div class="row" style="margin-top:8px">
-          <button class="btn ghost" id="tokenShow" type="button">Show</button>
-          <button class="btn ghost" id="tokenClear" type="button">Clear</button>
+      <details id="tokenBox">
+        <summary id="tokenSummary">GitHub Token (Optional)</summary>
+        <p class="token-why">Optional and free. Raises GitHub's limit from 60 to 5,000 requests per hour, and turns on Sync Lists and Unstar. Stored only in this browser.</p>
+        <ol class="token-steps">
+          <li>
+            <a class="btn ghost small token-get" id="tokenGet" href="https://github.com/settings/tokens/new?scopes=user,public_repo&amp;description=StarBox" target="_blank" rel="noopener">Create a token on GitHub<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg></a>
+            <p class="token-note">GitHub should open with the name <b>StarBox</b> filled in and the <b>user</b> and <b>public_repo</b> boxes ticked. If not, tick them. Click <b>Generate token</b> at the bottom (GitHub may ask for your password), then copy the token it shows. It stops working after 30 days; make a new one then.</p>
+          </li>
+          <li>
+            <label class="token-label" for="token">Paste the token here</label>
+            <input type="password" id="token" placeholder="ghp_…" autocomplete="off" spellcheck="false">
+            <div class="row" style="margin-top:8px">
+              <button class="btn ghost" id="tokenShow" type="button">Show</button>
+              <button class="btn ghost" id="tokenClear" type="button">Clear</button>
+            </div>
+          </li>
+        </ol>
+        <div class="token-msg" id="tokenMsg" role="status" aria-live="polite"></div>
+        <details class="token-manual">
+          <summary>Doing it by hand?</summary>
+          <p>On GitHub, open <b>Settings → Developer settings → Personal access tokens → Tokens (classic)</b> and click <b>Generate new token (classic)</b>. Pick Tokens (classic), not Fine-grained tokens. Tick <b>user</b> (for Sync Lists) and <b>public_repo</b> (a write scope on public repos, used only for Unstar). For loading only, tick nothing.</p>
+        </details>
+        <div id="oauthRow" hidden>
+          <button class="btn ghost" id="oauthBtn" type="button" style="margin-top:8px">Connect GitHub</button>
+          <div class="token-msg" id="oauthHint" role="status" aria-live="polite"></div>
         </div>
-        <button class="btn ghost" id="oauthBtn" type="button" style="margin-top:8px">Connect GitHub</button>
-        <div class="hint" id="oauthHint"></div>
       </details>
     </div>
 
@@ -1175,7 +1221,9 @@ async function load(url, opts, commit){
     render();
   }catch(e){
     if(seq === loadSeq){
-      loadError = e.message; toast(e.message); render();
+      loadError = e.message; toast(e.message);
+      if(/token|rate limit/i.test(loadError)) $("tokenBox").open = true;
+      render();
       if(window._autoRefresh) store("starbox.lastLoad", String(Date.now() - 23 * 3600e3));
     }
   }finally{
@@ -1854,17 +1902,68 @@ $("loadStars").onclick = loadStars;
 $("username").addEventListener("keydown", e => { if(e.key === "Enter") loadStars(); });
 $("loadList").onclick = () => loadList();
 $("loadSample").onclick = () => loadList(SAMPLE.join("\n"));
-let tokenTimer = null;
+let tokenTimer = null, tokenCheckTimer = null, tokenCheckSeq = 0;
+function setTokenSummary(text){ $("tokenSummary").textContent = text; }
+function setTokenMsg(text, kind){
+  const el = $("tokenMsg");
+  el.textContent = text || "";
+  el.className = "token-msg" + (kind ? " " + kind : "");
+}
+async function checkToken(){
+  const tok = $("token").value.trim();
+  const seq = ++tokenCheckSeq;
+  if(!tok){ setTokenMsg(""); setTokenSummary("GitHub Token (Optional)"); return; }
+  setTokenMsg("Checking the token…");
+  setTokenSummary("GitHub Token · Checking…");
+  try{
+    const res = await fetch("/api/token-check", {headers: {"X-GitHub-Token": tok}});
+    let data = null;
+    try{ data = await res.json(); }catch(_){}
+    if(seq !== tokenCheckSeq) return;
+    if(!res.ok || !data || data.error){
+      const rejected = res.status === 400 || res.status === 401;
+      setTokenMsg((data && data.error) || ("Could not check the token (HTTP " + res.status + "). It is saved anyway."),
+        rejected ? "err" : "warn");
+      setTokenSummary(rejected ? "GitHub Token · Not accepted" : "GitHub Token · Saved");
+      return;
+    }
+    const who = data.login ? "@" + data.login : "your GitHub account";
+    if(data.can_lists && data.can_unstar)
+      setTokenMsg("Token works — signed in as " + who + ". Sync Lists and Unstar are ready.", "ok");
+    else if(data.can_lists)
+      setTokenMsg("Token works — signed in as " + who + ". Sync Lists is ready. For Unstar too, tick public_repo when you make the token.", "warn");
+    else if(data.can_unstar)
+      setTokenMsg("Token works — signed in as " + who + ". Unstar is ready. For Sync Lists too, tick user when you make the token.", "warn");
+    else
+      setTokenMsg("Token works for loading and refreshing. For Sync Lists and Unstar, make a new token with the user and public_repo boxes ticked.", "warn");
+    setTokenSummary(data.can_lists && data.can_unstar ? "GitHub Token · Connected" : "GitHub Token · Limited");
+  }catch(e){
+    if(seq !== tokenCheckSeq) return;
+    setTokenMsg("Could not check the token right now. It is saved anyway.", "warn");
+    setTokenSummary("GitHub Token · Saved");
+  }
+}
+function scheduleTokenCheck(){
+  tokenCheckSeq++; // invalidate any check still in flight for the old value
+  clearTimeout(tokenCheckTimer);
+  tokenCheckTimer = setTimeout(checkToken, 700);
+}
 $("token").addEventListener("input", () => {
   clearTimeout(tokenTimer);
   tokenTimer = setTimeout(() => store("starbox.token", $("token").value.trim()), 350);
+  scheduleTokenCheck();
 });
 $("tokenShow").onclick = () => {
   const t = $("token"), show = t.type === "password";
   t.type = show ? "text" : "password";
   $("tokenShow").textContent = show ? "Hide" : "Show";
 };
-$("tokenClear").onclick = () => { clearTimeout(tokenTimer); $("token").value = ""; store("starbox.token", ""); };
+$("tokenClear").onclick = () => {
+  clearTimeout(tokenTimer); clearTimeout(tokenCheckTimer); tokenCheckSeq++;
+  $("token").value = ""; store("starbox.token", "");
+  if($("token").type === "text"){ $("token").type = "password"; $("tokenShow").textContent = "Show"; }
+  setTokenMsg(""); setTokenSummary("GitHub Token (Optional)");
+};
 let searchTimer = null;
 $("search").addEventListener("input", () => {
   window._renderCap = 120;
@@ -2011,11 +2110,13 @@ $("oauthBtn").onclick = async () => {
   const gen = ++oauthGen;
   $("oauthBtn").disabled = true;
   clearTimeout(oauthTimer);
+  const oauthErr = msg => { hint.textContent = msg; hint.className = "token-msg err"; };
   try{
     const res = await fetch("/api/oauth/start", {method: "POST"});
     const data = await res.json();
     if(!res.ok || data.error) throw new Error(data.error || ("HTTP " + res.status));
     const verifyUri = safeUrl(data.verification_uri);
+    hint.className = "token-msg";
     hint.innerHTML = "Enter this code at " + (verifyUri
       ? '<a href="' + esc(verifyUri) + '" target="_blank" rel="noopener">' +
         esc(verifyUri) + "</a>"
@@ -2025,7 +2126,7 @@ $("oauthBtn").onclick = async () => {
     let interval = Math.max(5, data.interval || 5);
     const poll = async () => {
       if(gen !== oauthGen) return;
-      if(Date.now() > deadline){ hint.textContent = "Code expired — try Connect again.";
+      if(Date.now() > deadline){ oauthErr("Code expired — try Connect again.");
         $("oauthBtn").disabled = false; return; }
       try{
         const r = await fetch("/api/oauth/poll", {method: "POST",
@@ -2033,24 +2134,25 @@ $("oauthBtn").onclick = async () => {
           body: JSON.stringify({device_code: data.device_code})});
         const d = await r.json();
         if(gen !== oauthGen) return;
-        if(d.error){ hint.textContent = d.error; $("oauthBtn").disabled = false; return; }
+        if(d.error){ oauthErr(d.error); $("oauthBtn").disabled = false; return; }
         if(d.status === "ok"){
-          clearTimeout(tokenTimer);
+          clearTimeout(tokenTimer); clearTimeout(tokenCheckTimer); tokenCheckSeq++;
           $("token").value = d.token;
           store("starbox.token", d.token);
-          hint.textContent = "Connected — token saved in this browser.";
+          hint.textContent = ""; hint.className = "token-msg";
+          checkToken();
           $("oauthBtn").disabled = false;
-          toast("GitHub connected. Rate limit is now 5,000/hr.", true);
+          toast("GitHub connected. The token is saved in this browser.", true);
           return;
         }
-        if(d.status === "denied"){ hint.textContent = "Connection denied on GitHub."; $("oauthBtn").disabled = false; return; }
-        if(d.status === "expired"){ hint.textContent = "Code expired — try Connect again."; $("oauthBtn").disabled = false; return; }
+        if(d.status === "denied"){ oauthErr("Connection denied on GitHub."); $("oauthBtn").disabled = false; return; }
+        if(d.status === "expired"){ oauthErr("Code expired — try Connect again."); $("oauthBtn").disabled = false; return; }
         if(d.status === "slow_down") interval = Math.max(interval + 5, d.interval || 10);
       }catch(e){ /* keep polling */ }
       oauthTimer = setTimeout(poll, interval * 1000);
     };
     oauthTimer = setTimeout(poll, interval * 1000);
-  }catch(e){ hint.textContent = e.message; $("oauthBtn").disabled = false; }
+  }catch(e){ oauthErr(e.message); $("oauthBtn").disabled = false; }
 };
 
 // ---------- Bulk actions ----------
@@ -2174,7 +2276,7 @@ let unstarInFlight = false;
 async function unstarRepos(list){
   if(!list.length || unstarInFlight) return;
   if(!$("token").value.trim())
-    return toast("Unstarring needs a GitHub token with star-write access (classic PAT with `user` scope) — paste one under Token, or use Connect GitHub.");
+    return toast("Unstarring needs a classic GitHub token with the public_repo box ticked. Add one under GitHub Token in the sidebar.");
   if(!confirm("Unstar " + list.length + " project(s) on GitHub? They'll leave your catalog too."))
     return;
   let done = 0; const failures = []; const confirmed = new Set();
@@ -2213,7 +2315,7 @@ async function unstarRepos(list){
 $("listsBtn").onclick = async () => {
   if(!repos.length) return toast("Load your stars first.");
   if(!$("token").value.trim())
-    return toast("GitHub Lists sync needs a token with `user` scope (classic PAT) — paste one under Token, or use Connect GitHub.");
+    return toast("Sync Lists needs a classic GitHub token with the user box ticked. Add one under GitHub Token in the sidebar.");
   if(!confirm("Mirror your " + repos.length + " projects into GitHub Lists by category?\n\n" +
       "Lists are created private. Heads up: GitHub replaces each repo's list membership, so synced repos end up in exactly their StarBox category list."))
     return;
@@ -2978,9 +3080,11 @@ function themeCardHTML(t){
   return '<div class="theme-item">' +
     '<button type="button" class="theme-opt' + (on ? " on" : "") + '" role="radio" aria-checked="' + on +
       '" tabindex="' + (on ? 0 : -1) + '" data-theme-id="' + esc(t.id) + '">' +
+      '<span class="theme-in">' +
       '<span class="theme-prev" aria-hidden="true" style="' + esc(style) + '">' + THEME_PREVIEW_HTML + '</span>' +
       '<span class="theme-name"><span class="theme-title">' + esc(t.name) + '</span>' +
       '<span class="theme-check">' + ICON_CHECK + '</span></span>' +
+      '</span>' +
     '</button>' +
     (t.imported ? '<button type="button" class="theme-del" data-theme-del="' + esc(t.id) +
       '" title="Remove ' + esc(t.name) + '" aria-label="Remove theme ' + esc(t.name) + '">' + ICON_X + '</button>' : '') +
@@ -3330,6 +3434,10 @@ document.addEventListener("paste", e => {
 $("username").value = localStorage.getItem("starbox.username") || "";
 $("token").value = localStorage.getItem("starbox.token") || "";
 $("repoList").value = localStorage.getItem("starbox.list") || "";
+if($("token").value.trim()) checkToken();
+fetch("/api/oauth/status").then(r => r.json()).then(d => {
+  if(d && d.configured) $("oauthRow").hidden = false;
+}).catch(() => {});
 repos = (Array.isArray(readJSON("starbox.repos", [])) ? readJSON("starbox.repos", []) : [])
   .map(normalizeRepo).filter(Boolean);
 personal = normalizePersonal(personal);

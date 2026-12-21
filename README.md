@@ -63,10 +63,10 @@ using `GITHUB_TOKEN` / `STARBOX_GITHUB_CLIENT_ID`.
 - **Saved collections** — pin any search in the sidebar with a live count.
 - **Export** — JSON (re-importable, full personal layer) and Markdown
   awesome-list by category.
-- **GitHub write-back** (token with `user` scope) — **Sync Lists** mirrors
-  categories into private native GitHub Lists (GitHub replaces each repo's
-  membership, so synced repos land in exactly their category list);
-  **Unstar** removes stars for real.
+- **GitHub write-back** (`user` scope for Sync Lists, `public_repo` for
+  Unstar) — **Sync Lists** mirrors categories into private native GitHub
+  Lists (GitHub replaces each repo's membership, so synced repos land in
+  exactly their category list); **Unstar** removes stars for real.
 - **Auto-refresh** — catalogs older than 24h refresh quietly on open.
 - **Agent access** — `starbox mcp` serves MCP over stdio
   (`search_stars`, `list_categories`, `get_project`, `catalog_stats`,
@@ -79,11 +79,13 @@ Personal data is keyed by GitHub's stable repo ID, so notes survive renames.
 ## Rate limits & tokens
 
 Tokenless: 60 GitHub API requests/hour per IP — fine for stars or a modest
-list. A token (pasted, OAuth device flow, or `GITHUB_TOKEN`) raises it to
-5,000/hour; no scopes needed for public data, `user` scope for write-back.
-Tokens stay on your machine, sent only to `api.github.com`, and the env
-token is never used for writes. ETag caching makes repeat refreshes
-near-free.
+list. In the sidebar, **GitHub Token → Create a token on GitHub** opens
+GitHub with the StarBox name filled in and the right boxes ticked (`user`
+for Sync Lists, `public_repo` for Unstar; tick nothing for a higher limit
+only). StarBox checks the token when you paste it. A token (pasted, OAuth
+device flow, or `GITHUB_TOKEN`) raises the limit to 5,000/hour. Tokens stay
+on your machine, sent only to `api.github.com`, and the env token is never
+used for writes. ETag caching makes repeat refreshes near-free.
 
 ## How it works
 
