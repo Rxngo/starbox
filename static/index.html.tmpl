@@ -878,27 +878,47 @@ function store(key, value){
   try{ localStorage.setItem(key, value); }
   catch(e){ ok = false; }
   if(DATA_KEYS.has(key)){ hayCache = new WeakMap(); countCache = new Map(); }
-  if(SYNC_KEYS.has(key) && !adoptingServerState) scheduleSync();
+  if(SYNC_KEYS.has(key) && !adoptingServerState){ markDirty(); scheduleSync(); }
   if(!ok && key !== "starbox.repos")
     toast("Browser storage is full — saving to ~/.starbox instead.");
   return ok;
 }
 // Persist catalog + notes/tags/status/overrides server-side in
 // ~/.starbox/state.json so they survive browser clears. Token excluded.
+// Browser edits that have not reached the file yet are marked dirty. On load
+// only those may be pushed, and only when based on the exact version now on
+// disk; otherwise the file wins, so a stale browser copy can never overwrite
+// a moved, updated or restored state.json. The dirty flag and base version
+// live in memory per tab (seeded from localStorage on load), so one tab's
+// save cannot lend its version to another tab's older copy.
+function localVersion(){ try{ return Number(localStorage.getItem("starbox.updated_at") || 0) || 0; }catch(e){ return 0; } }
+let dirtyFlag = (() => { try{ return localStorage.getItem("starbox.dirty") === "1"; }catch(e){ return false; } })();
+let syncBase = localVersion();
+function isDirty(){ return dirtyFlag; }
+function markDirty(){ dirtyFlag = true; try{ localStorage.setItem("starbox.dirty", "1"); }catch(e){} }
+function clearDirty(){ dirtyFlag = false; try{ localStorage.removeItem("starbox.dirty"); }catch(e){} }
 function scheduleSync(){
   clearTimeout(syncTimer);
   syncTimer = setTimeout(syncState, 600);
 }
 async function syncState(){
-  const updated_at = Date.now();
+  syncTimer = null;
+  const base = syncBase;
+  const updated_at = Math.max(Date.now(), base + 1);
   try{
     const res = await fetch("/api/state", {method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({repos, source, overrides, personal, customCats, inbox, collections,
         username: $("username").value.trim(), list: $("repoList").value, updated_at,
+        base_updated_at: base,
         lastLoad: Number(localStorage.getItem("starbox.lastLoad") || 0), sourceKind})});
     if(res.ok){
-      try{ localStorage.setItem("starbox.updated_at", String(updated_at)); }catch(e){}
+      // Trust the version the server reports (it clamps a fast local clock).
+      let savedAt = updated_at;
+      try{ const out = await res.json(); if(out && Number(out.updated_at) > 0) savedAt = Number(out.updated_at); }catch(e){}
+      syncBase = savedAt;
+      try{ localStorage.setItem("starbox.updated_at", String(savedAt)); }catch(e){}
+      if(!syncTimer) clearDirty();
       $("syncNote").textContent = "Catalog and notes saved to ~/.starbox.";
     }else if(res.status === 409){
       $("syncNote").textContent = "A newer copy exists in ~/.starbox — adopting it.";
@@ -916,10 +936,12 @@ async function adoptServerState(){
     data = await res.json();
   }catch(e){ return; }
   if(!data || data.error) return;
-  if(data.empty) { if(repos.length) scheduleSync(); return; }
-  const localAt = Number(localStorage.getItem("starbox.updated_at") || 0);
-  const serverAt = Number(data.updated_at || 0);
-  if(repos.length && serverAt <= localAt){ scheduleSync(); return; } // local is newer
+  if(data.empty) { if(repos.length || isDirty()) scheduleSync(); return; }
+  const serverAt = Number(data.updated_at || 0) || 0;
+  // Only unsaved browser edits that sit on the exact version now on disk may
+  // go up. In every other case the file is the newer copy: adopt it.
+  if(serverAt > 0 && isDirty() && syncBase === serverAt){ scheduleSync(); return; }
+  clearTimeout(syncTimer); syncTimer = null;
   adoptingServerState = true;
   try{
   repos = (Array.isArray(data.repos) ? data.repos : []).map(normalizeRepo).filter(Boolean);
@@ -946,10 +968,12 @@ async function adoptServerState(){
   }
   if(data.lastLoad) store("starbox.lastLoad", String(data.lastLoad));
   if(data.sourceKind){ sourceKind = data.sourceKind; store("starbox.sourceKind", sourceKind); }
+  migrateKeys();
+  syncBase = serverAt;
   try{ localStorage.setItem("starbox.updated_at", String(serverAt)); }catch(e){}
+  clearDirty();
   }finally{ adoptingServerState = false; }
   $("syncNote").textContent = "Catalog and notes loaded from ~/.starbox.";
-  migrateKeys();
   render(); renderCollections(); renderChangesBadge();
 }
 let overrides = plainObj(readJSON("starbox.overrides", {}));
@@ -1824,9 +1848,16 @@ function closeDrawer(){
 }
 window.addEventListener("beforeunload", () => {
   if(flushDrawerSave) flushDrawerSave();
+  // Flush only edits that never reached ~/.starbox. A clean tab sends
+  // nothing, so closing or reloading can never overwrite the file, and the
+  // base version makes the server drop this flush if the file changed since
+  // the tab loaded (an update, a data move, or another tab's save).
+  if(!isDirty()) return;
   try{
+    const base = syncBase;
     const payload = JSON.stringify({repos, source, overrides, personal, customCats, inbox, collections,
-      username: $("username").value.trim(), list: $("repoList").value, updated_at: Date.now(),
+      username: $("username").value.trim(), list: $("repoList").value,
+      updated_at: Math.max(Date.now(), base + 1), base_updated_at: base,
       lastLoad: Number(localStorage.getItem("starbox.lastLoad") || 0), sourceKind});
     navigator.sendBeacon("/api/state", new Blob([payload], {type: "application/json"}));
   }catch(e){}
@@ -3438,11 +3469,16 @@ if($("token").value.trim()) checkToken();
 fetch("/api/oauth/status").then(r => r.json()).then(d => {
   if(d && d.configured) $("oauthRow").hidden = false;
 }).catch(() => {});
-repos = (Array.isArray(readJSON("starbox.repos", [])) ? readJSON("starbox.repos", []) : [])
-  .map(normalizeRepo).filter(Boolean);
-personal = normalizePersonal(personal);
-source = localStorage.getItem("starbox.source") || "";
-migrateKeys();
+// Paint from the browser cache, but do not treat startup hydration (or the
+// key migration) as an edit: adoptServerState() decides what reaches disk.
+adoptingServerState = true;
+try{
+  repos = (Array.isArray(readJSON("starbox.repos", [])) ? readJSON("starbox.repos", []) : [])
+    .map(normalizeRepo).filter(Boolean);
+  personal = normalizePersonal(personal);
+  source = localStorage.getItem("starbox.source") || "";
+  migrateKeys();
+}finally{ adoptingServerState = false; }
 window.addEventListener("storage", e => {
   // Another tab edited: adopt its state instead of clobbering it.
   if(e.key === "starbox.updated_at") adoptServerState();
