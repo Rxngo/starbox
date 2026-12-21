@@ -648,6 +648,10 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
             let repo = query_param(&query, "repo").unwrap_or_default();
             detail(&repo, token.as_deref(), &cache).map(json_response)
         }
+        (Method::Get, "/api/theme-link") => {
+            let link = query_param(&query, "url").unwrap_or_default();
+            theme_from_link(&link).map(json_response)
+        }
         (Method::Post, "/api/export") => {
             read_json_body(&mut req, 16_000_000, "That export is too large (16 MB max).")
                 .and_then(|body| export_file(&body)).map(json_response)
@@ -670,7 +674,7 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
         }
         (_, "/") | (_, "/index.html") | (_, "/api/health") | (_, "/api/starred")
         | (_, "/api/detail") | (_, "/api/enrich") | (_, "/api/releases") | (_, "/api/unstar") | (_, "/api/lists-sync") | (_, "/api/export") | (_, "/api/state")
-        | (_, "/api/oauth/status") | (_, "/api/oauth/start") | (_, "/api/oauth/poll") | (_, "/logo.svg") => {
+        | (_, "/api/oauth/status") | (_, "/api/oauth/start") | (_, "/api/oauth/poll") | (_, "/api/theme-link") | (_, "/logo.svg") => {
             Err((405, "Method not allowed.".into()))
         }
         _ => Err((404, "Not found".into())),
@@ -968,6 +972,70 @@ fn github_get_text(url: &str, token: Option<&str>, accept: &str) -> Result<Strin
     } else {
         Err((code, github_error_message(&mut resp, code)))
     }
+}
+
+// ---------- vscodethemes.com theme links ----------
+
+/// Turn a pasted vscodethemes.com theme page link into the URL of its JSON
+/// data. Only that host is accepted, and only the theme page path is kept;
+/// the site's JSON endpoint carries the workbench colors, so no HTML has to
+/// be parsed. Everything else is rejected before any network call is made.
+fn vscodethemes_link(link: &str) -> Result<String, (u16, String)> {
+    let err = || (400u16, "Paste a theme page link from vscodethemes.com, like https://vscodethemes.com/e/sainnhe.gruvbox-material/gruvbox-material-dark.".to_string());
+    let s = link.trim();
+    let lower = s.to_ascii_lowercase();
+    let rest = if lower.starts_with("https://") { &s[8..] }
+        else if lower.starts_with("http://") { &s[7..] }
+        else { return Err(err()); };
+    // Drop query and fragment: only the path selects the theme.
+    let rest = rest.split(['?', '#']).next().unwrap_or("");
+    let (host, path) = rest.split_once('/').ok_or_else(err)?;
+    if !matches!(host.to_ascii_lowercase().as_str(), "vscodethemes.com" | "www.vscodethemes.com") {
+        return Err(err());
+    }
+    let path = path.trim_end_matches('/');
+    let mut parts = path.split('/');
+    if parts.next() != Some("e") { return Err(err()); }
+    let ext = parts.next().ok_or_else(err)?;
+    let theme = parts.next().ok_or_else(err)?;
+    if parts.next().is_some() { return Err(err()); }
+    let seg_ok = |x: &str| !x.is_empty() && x.len() <= 100 && !x.starts_with('.')
+        && !x.contains("..")
+        && x.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'));
+    if !seg_ok(ext) || !ext.contains('.') || !seg_ok(theme) { return Err(err()); }
+    Ok(format!("https://vscodethemes.com/e/{ext}/{theme}?_data=routes%2Fe.%24slug.%24theme"))
+}
+
+/// Pick the selected theme's color data out of a vscodethemes.com JSON response.
+fn theme_link_from_body(body: &Value) -> Result<Value, (u16, String)> {
+    let not_found = || (404u16, "That theme was not found on vscodethemes.com.".to_string());
+    let theme = body.pointer("/results/extensions/0/theme")
+        .filter(|t| t.as_object().map(|o| !o.is_empty()).unwrap_or(false))
+        .ok_or_else(not_found)?;
+    Ok(json!({"theme": theme}))
+}
+
+/// Fetch a theme's colors from vscodethemes.com. Runs only when the user
+/// submits a vscodethemes.com link; no GitHub token or other user data is sent.
+fn theme_from_link(link: &str) -> Result<Value, (u16, String)> {
+    let target = vscodethemes_link(link)?;
+    let mut resp = agent()
+        .get(&target)
+        .header("User-Agent", concat!("StarYard/", env!("CARGO_PKG_VERSION")))
+        .header("Accept", "application/json")
+        .call()
+        .map_err(|_| (502, "Could not reach vscodethemes.com. Check your connection and try again.".to_string()))?;
+    let code = resp.status().as_u16();
+    // The site answers 204 (empty) or 404 when the theme does not exist.
+    if code == 204 || code == 404 {
+        return Err((404, "That theme was not found on vscodethemes.com.".to_string()));
+    }
+    if !(200..300).contains(&code) {
+        return Err((502, format!("vscodethemes.com answered with HTTP {code}. Try again later.")));
+    }
+    let body = read_json_capped(&mut resp, 1024 * 1024)
+        .map_err(|_| (502, "vscodethemes.com sent something unreadable.".to_string()))?;
+    theme_link_from_body(&body)
 }
 
 /// Pull likely install commands out of README text.
@@ -3145,5 +3213,41 @@ mod tests {
         assert_eq!(link_last_page("<https://api.github.com/x?per_page=100>; rel=\"last\""), None);
         assert_eq!(link_last_page("<https://api.github.com/x?page=7>; rel=\"last\""), Some(7));
         assert_eq!(link_last_page("<https://api.github.com/x?page=0>; rel=\"last\""), None);
+    }
+
+    #[test]
+    fn builds_vscodethemes_theme_url() {
+        let want = "https://vscodethemes.com/e/sainnhe.gruvbox-material/gruvbox-material-dark?_data=routes%2Fe.%24slug.%24theme";
+        assert_eq!(vscodethemes_link("https://vscodethemes.com/e/sainnhe.gruvbox-material/gruvbox-material-dark").unwrap(), want);
+        assert_eq!(vscodethemes_link("  https://www.vscodethemes.com/e/sainnhe.gruvbox-material/gruvbox-material-dark/?language=js#top  ").unwrap(), want);
+        assert_eq!(vscodethemes_link("http://vscodethemes.com/e/sainnhe.gruvbox-material/gruvbox-material-dark").unwrap(), want);
+        assert_eq!(vscodethemes_link("HTTPS://VSCODETHEMES.COM/e/sainnhe.gruvbox-material/gruvbox-material-dark").unwrap(), want);
+        // Only vscodethemes.com theme page links are fetched; anything else is refused.
+        for bad in [
+            "", "vscodethemes.com/e/sainnhe.gruvbox-material/gruvbox-material-dark",
+            "https://example.com/e/sainnhe.gruvbox-material/gruvbox-material-dark",
+            "https://vscodethemes.com.evil.example/e/sainnhe.gruvbox-material/gruvbox-material-dark",
+            "https://user@vscodethemes.com/e/sainnhe.gruvbox-material/gruvbox-material-dark",
+            "https://vscodethemes.com:8443/e/sainnhe.gruvbox-material/gruvbox-material-dark",
+            "ftp://vscodethemes.com/e/sainnhe.gruvbox-material/gruvbox-material-dark",
+            "https://vscodethemes.com/", "https://vscodethemes.com/e/a.b", "https://vscodethemes.com/e/a.b/c/d",
+            "https://vscodethemes.com/e/nodot/theme", "https://vscodethemes.com/e/a.b/..", "https://vscodethemes.com/e/a.b/.hidden",
+            "https://vscodethemes.com/e/a.b/th eme", "https://vscodethemes.com/e//theme",
+        ] {
+            assert_eq!(vscodethemes_link(bad).unwrap_err().0, 400, "{bad}");
+        }
+    }
+
+    #[test]
+    fn extracts_vscodethemes_theme() {
+        let body = json!({"results":{"extensions":[{"name":"gruvbox-material",
+            "theme":{"displayName":"Gruvbox Material Dark","editorBackground":"#282827"}}]}});
+        let out = theme_link_from_body(&body).unwrap();
+        assert_eq!(out["theme"]["displayName"], "Gruvbox Material Dark");
+        assert_eq!(out["theme"]["editorBackground"], "#282827");
+        for bad in [json!({"results":{"extensions":[]}}), json!({"results":{"extensions":[{"theme":null}]}}),
+                    json!({"results":{"extensions":[{"theme":{}}]}}), json!({})] {
+            assert_eq!(theme_link_from_body(&bad).unwrap_err().0, 404, "{bad}");
+        }
     }
 }
