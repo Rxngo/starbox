@@ -695,7 +695,7 @@
       <div id="paneUser">
         <label class="sr" for="username">GitHub username</label><input type="text" id="username" placeholder="GitHub username" autocomplete="off" spellcheck="false">
         <button class="btn" id="loadStars">Load My Stars</button>
-        <div class="hint">Public data only — no login needed. Up to 1,000 starred repos.</div>
+        <div class="hint">Public data only — no login needed. Up to 4,000 starred repos.</div>
       </div>
       <div id="paneList" hidden>
         <label class="sr" for="repoList">Repos to enrich, one per line</label><textarea id="repoList" placeholder="owner/repo or GitHub URL"></textarea>
@@ -1251,7 +1251,7 @@ async function load(url, opts, commit){
     store("starbox.source", source);
     store("starbox.lastLoad", String(Date.now()));
     if(data.truncated)
-      toast("Showing your 1,000 most recent stars — GitHub pagination cap. A token doesn't raise this yet; older stars aren't in the catalog.");
+      toast("Showing your 4,000 most recent stars — the load limit was reached; older stars aren't in the catalog.");
     checkReleases();
     if(data.errors && data.errors.length)
       toast(data.errors.length + " note(s) from the fetch: " +
@@ -1666,7 +1666,7 @@ function render(){
       "<p>Load your GitHub stars from the sidebar, or paste a list of repos. " +
       "Each project is enriched and filed under AI, Emulation, Dev Tools, and more.</p>" +
       '<div class="facts"><span>' + CATEGORIES.length +
-      ' categories</span><span>up to 1,000 stars</span><span>runs locally</span></div></div>';
+      ' categories</span><span>up to 4,000 stars</span><span>runs locally</span></div></div>';
     restoreFocus();
     return;
   }

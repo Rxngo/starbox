@@ -35,7 +35,7 @@ using `GITHUB_TOKEN` / `STARBOX_GITHUB_CLIENT_ID`.
 ## Fill it
 
 - **My Stars** — type your GitHub username; pulls everything you've starred
-  (up to 1,000, with *when* you starred each). No login needed.
+  (up to 4,000, with *when* you starred each). No login needed.
 - **Paste List** — one `owner/repo` or GitHub URL per line. Pasting a
   GitHub URL anywhere in the app quick-adds one project.
 
@@ -78,8 +78,10 @@ Personal data is keyed by GitHub's stable repo ID, so notes survive renames.
 
 ## Rate limits & tokens
 
-Tokenless: 60 GitHub API requests/hour per IP — fine for stars or a modest
-list. In the sidebar, **GitHub Token → Create a token on GitHub** opens
+Tokenless: 60 GitHub API requests/hour per IP — fine for a small catalog or
+a modest list. A full 4,000-star load takes 40 requests, so use a token for
+it (pages are fetched four at a time to avoid GitHub's burst limits). In the
+sidebar, **GitHub Token → Create a token on GitHub** opens
 GitHub with the StarBox name filled in and the right boxes ticked (`user`
 for Sync Lists, `public_repo` for Unstar; tick nothing for a higher limit
 only). StarBox checks the token when you paste it. A token (pasted, OAuth

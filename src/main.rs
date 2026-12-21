@@ -20,7 +20,8 @@ use tiny_http::{Header, Method, Response, Server, StatusCode};
 const INDEX_HTML: &str = include_str!("../static/index.html.tmpl");
 const LOGO_SVG: &str = include_str!("../static/starbox.svg");
 const CACHE_TTL: Duration = Duration::from_secs(3600);
-const MAX_STARRED_PAGES: u32 = 10; // 100/page -> up to 1,000 starred repos
+const MAX_STARRED_PAGES: u32 = 40; // 100/page -> up to 4,000 starred repos
+const STARRED_PAGE_BATCH: u32 = 4; // pages per parallel burst; small batches keep GitHub limits happy
 const MAX_LIST_REPOS: usize = 500;
 const MAX_CACHE_ENTRIES: usize = 512;
 const MAX_HANDLERS: usize = 32;
@@ -1306,41 +1307,34 @@ fn starred(user: &str, token: Option<&str>, cache: &Cache, refresh: bool) -> Res
         "https://api.github.com/users/{user}/starred?per_page=100&page={page}&sort=created&direction=desc"
     );
     let mut repos: Vec<Repo> = Vec::new();
-    let mut truncated = false;
 
-    // Page 1 tells us how many pages exist (Link rel="last"). The remaining
-    // pages are independent, so they are fetched together: 10 pages cost one
-    // round trip instead of ten. Without a Link header, pages go one at a time.
+    // Page 1 tells us how many pages exist (Link rel="last"). The other pages
+    // are fetched in small parallel batches instead of all at once, so large
+    // catalogs stay under GitHub's rate limits. Without a Link header, pages
+    // go one at a time.
     let (first, link_last) = github_get_full(&page_url(1), token, true, refresh)?;
     let mut full = absorb_page(&first, &mut repos)?;
+    let total = link_last.map_or(MAX_STARRED_PAGES, |last| last.min(MAX_STARRED_PAGES));
+    let mut truncated = link_last.is_some_and(|last| last > MAX_STARRED_PAGES);
     let mut next_page = 2;
-    while full && next_page <= MAX_STARRED_PAGES {
-        let batch: Vec<(u32, Result<Value, (u16, String)>)> = match link_last {
-            Some(last) => {
-                let total = last.min(MAX_STARRED_PAGES);
-                truncated = last > MAX_STARRED_PAGES;
-                next_page = MAX_STARRED_PAGES + 1; // one parallel pass, then stop
-                if total < 2 {
-                    break;
-                }
-                std::thread::scope(|scope| {
-                    let handles: Vec<_> = (2..=total)
-                        .map(|page| {
-                            let url = page_url(page);
-                            scope.spawn(move || github_get_full(&url, token, true, refresh).map(|(v, _)| v))
-                        })
-                        .collect();
-                    handles.into_iter().zip(2..=total)
-                        .map(|(h, page)| (page, h.join().unwrap_or_else(|_| Err((500, "page fetch crashed".to_string())))))
-                        .collect()
-                })
-            }
-            None => {
-                let page = next_page;
-                next_page += 1;
-                vec![(page, github_get_full(&page_url(page), token, true, refresh).map(|(v, _)| v))]
-            }
+    while full && next_page <= total {
+        let end = if link_last.is_some() {
+            (next_page + STARRED_PAGE_BATCH - 1).min(total)
+        } else {
+            next_page
         };
+        let batch: Vec<(u32, Result<Value, (u16, String)>)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (next_page..=end)
+                .map(|page| {
+                    let url = page_url(page);
+                    scope.spawn(move || github_get_full(&url, token, true, refresh).map(|(v, _)| v))
+                })
+                .collect();
+            handles.into_iter().zip(next_page..=end)
+                .map(|(h, page)| (page, h.join().unwrap_or_else(|_| Err((500, "page fetch crashed".to_string())))))
+                .collect()
+        });
+        next_page = end + 1;
         for (page, result) in batch {
             let data = match result {
                 Ok(d) => d,
@@ -1350,7 +1344,7 @@ fn starred(user: &str, token: Option<&str>, cache: &Cache, refresh: bool) -> Res
                     let out = json!({
                         "source": format!("starred by @{user}"),
                         "count": repos.len(),
-                        "truncated": true,
+                        "truncated": truncated,
                         "errors": [{"input": format!("page {page}"), "error": e.1}],
                         "repos": repos,
                     });
@@ -1362,8 +1356,8 @@ fn starred(user: &str, token: Option<&str>, cache: &Cache, refresh: bool) -> Res
             if !full {
                 break;
             }
-            if page == MAX_STARRED_PAGES {
-                truncated = true; // a full last page means there may be more
+            if page == MAX_STARRED_PAGES && link_last.is_none() {
+                truncated = true; // no Link header; a full last page means there may be more
             }
         }
     }
