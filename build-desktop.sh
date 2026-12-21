@@ -27,19 +27,66 @@ case "$tauri_ver" in
 esac
 
 
-# App icon: the StarYard logo (static/staryard.svg) on an ink rounded tile,
-# wrapped in a square SVG so `cargo tauri icon` rasterizes every icon size.
+# App icon: the StarYard logo (static/staryard.svg) on an ink tile, built on
+# Apple's macOS icon grid: a 1024px canvas with an 824px squircle centered
+# (100px margin) with continuous corners and a soft shadow underneath. The
+# square SVG lets `cargo tauri icon` rasterize every icon size.
 python3 - <<'PYEOF'
-import os, re
+import math, os, re
 src = open("static/staryard.svg").read()
 vb = re.search(r'viewBox="([\d.\s]+)"', src).group(1).split()
 lw, lh = float(vb[2]), float(vb[3])
 inner = re.search(r"<svg[^>]*>(.*)</svg>\s*$", src, re.S).group(1)
-W, H, R = 1024, 820, 128
-s = H / lh
-tx, ty = (W - lw * s) / 2, (W - H) / 2
+CANVAS, INSET, RADIUS, SMOOTHING = 1024, 100, 185.4, 0.6
+SIDE = CANVAS - 2 * INSET
+LOGO = 0.60  # logo height as a share of the tile, leaving even padding
+
+def squircle(w, h, r, smoothing):
+    # Figma-style corner smoothing, so the corners are continuous curves and
+    # flow into the straight edges instead of meeting them at a sharp arc.
+    p = (1 + smoothing) * r
+    arc = math.radians(90 * (1 - smoothing))
+    arc_len = math.sin(arc / 2) * r * math.sqrt(2)
+    alpha = (math.pi / 2 - arc) / 2
+    p3p4 = r * math.tan(alpha / 2)
+    beta = math.radians(45 * smoothing)
+    c = p3p4 * math.cos(beta)
+    d = c * math.tan(beta)
+    b = (p - arc_len - c - d) / 3
+    a = 2 * b
+    f = lambda v: f"{v:.4f}"
+    return " ".join([
+        f"M {f(w - p)} 0",
+        f"c {f(a)} 0 {f(a + b)} 0 {f(a + b + c)} {f(d)}",
+        f"a {f(r)} {f(r)} 0 0 1 {f(arc_len)} {f(arc_len)}",
+        f"c {f(d)} {f(c)} {f(d)} {f(b + c)} {f(d)} {f(a + b + c)}",
+        f"L {f(w)} {f(h - p)}",
+        f"c 0 {f(a)} 0 {f(a + b)} {f(-d)} {f(a + b + c)}",
+        f"a {f(r)} {f(r)} 0 0 1 {f(-arc_len)} {f(arc_len)}",
+        f"c {f(-c)} {f(d)} {f(-(b + c))} {f(d)} {f(-(a + b + c))} {f(d)}",
+        f"L {f(p)} {f(h)}",
+        f"c {f(-a)} 0 {f(-(a + b))} 0 {f(-(a + b + c))} {f(-d)}",
+        f"a {f(r)} {f(r)} 0 0 1 {f(-arc_len)} {f(-arc_len)}",
+        f"c {f(-d)} {f(-c)} {f(-d)} {f(-(b + c))} {f(-d)} {f(-(a + b + c))}",
+        f"L 0 {f(p)}",
+        f"c 0 {f(-a)} 0 {f(-(a + b))} {f(d)} {f(-(a + b + c))}",
+        f"a {f(r)} {f(r)} 0 0 1 {f(arc_len)} {f(-arc_len)}",
+        f"c {f(c)} {f(-d)} {f(b + c)} {f(-d)} {f(a + b + c)} {f(-d)}",
+        "Z",
+    ])
+
+s = SIDE * LOGO / lh
+tx, ty = INSET + (SIDE - lw * s) / 2, INSET + (SIDE - SIDE * LOGO) / 2
+tile = squircle(SIDE, SIDE, RADIUS, SMOOTHING)
 wrap = ('<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">\n'
-        f'<rect x="0" y="0" width="1024" height="1024" rx="{R}" fill="#0b0d14"/>\n'
+        '<defs><filter id="tile-shadow" x="-20%" y="-20%" width="140%" height="140%" color-interpolation-filters="sRGB">\n'
+        '<feGaussianBlur in="SourceAlpha" stdDeviation="18" result="blur"/>\n'
+        '<feOffset in="blur" dx="0" dy="10" result="offset"/>\n'
+        '<feFlood flood-color="#000000" flood-opacity="0.32" result="color"/>\n'
+        '<feComposite in="color" in2="offset" operator="in" result="shadow"/>\n'
+        '<feMerge><feMergeNode in="shadow"/><feMergeNode in="SourceGraphic"/></feMerge>\n'
+        '</filter></defs>\n'
+        f'<g transform="translate({INSET} {INSET})"><path d="{tile}" fill="#0b0d14" filter="url(#tile-shadow)"/></g>\n'
         f'<g transform="translate({tx:.2f} {ty:.2f}) scale({s:.6f})">{inner}</g>\n</svg>\n')
 os.makedirs("desktop/src-tauri/icons", exist_ok=True)
 open("desktop/src-tauri/icons/icon.svg", "w").write(wrap)
