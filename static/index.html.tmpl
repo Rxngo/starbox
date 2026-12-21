@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>StarYard — your GitHub stars, organized</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect width='24' height='24' rx='5' fill='%230b0d14'/><path d='M12 4l2.2 4.7 5.1.6-3.8 3.5 1 5L12 15.3l-4.5 2.5 1-5-3.8-3.5 5.1-.6z' fill='%23f2c230'/></svg>">
+<link rel="icon" type="image/svg+xml" href="/logo.svg">
 <style>
   /* Unslop pass (Dec 20, 2026): night-observatory ink ramp, one amber signal
      (the star, the active count, the lead segment), neutral selection
@@ -13,10 +13,14 @@
      4px grid. Direction: a calm, exact, nocturnal catalog for saved projects. */
   :root{
     color-scheme:dark;
-    --hover:#131722;--hover-raised:#212735;--danger:#e08a8a;
-    --bg:#0b0d14; --deep:#07080d; --card:#11141c; --raised:#1a1e28;
+    /* One neutral graphite ramp, no blue cast. Chrome layers share --chrome
+       (the --bg color at 86%) so sidebar, toolbar, filter bar and content
+       read as one color; cards and raised controls step up from it. */
+    --hover:#1d1d20;--hover-raised:#2d2d31;--danger:#e08a8a;
+    --bg:#111113; --deep:#0b0b0d; --card:#171719; --raised:#232326;
+    --chrome:rgba(17,17,19,.86);
     --line:rgba(238,240,245,.08);
-    --text:#eef0f5; --secondary:#aab1c1; --muted:#8a93a7;
+    --text:#f0f0f3; --secondary:#b4b6bc; --muted:#8c8e95;
     --accent:#f2c230;
     --ease:cubic-bezier(0.22,1,0.36,1);
     --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
@@ -30,14 +34,13 @@
     font:15px/1.55 ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;
     font-variant-numeric:tabular-nums;font-optical-sizing:auto;
     -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
-  ::selection{background:var(--accent);color:#11141c}
+  ::selection{background:var(--accent);color:#111113}
   a{color:var(--secondary);text-decoration:none}
   a:hover{color:var(--text);text-decoration:underline;text-underline-offset:3px}
   button{font:inherit}
   :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}
 
-  .logo{display:flex;align-items:center;gap:8px;font-size:17px;font-weight:500}
-  .logo svg{width:16px;height:16px;fill:var(--accent);flex:none}
+  .logo{font-size:17px;font-weight:500}
   .tag{margin-right:4px;color:var(--muted);font-size:13px}
   .spacer{flex:1}
 
@@ -57,11 +60,18 @@
     border:1px solid var(--line);border-radius:8px;font-size:14px;width:100%}
   input[type=text],input[type=password],input[type=search],select{height:40px;padding:0 12px}
   input[type=search]{-webkit-appearance:none;appearance:none}
+  /* Native selects draw a bevel, a double arrow and a drop shadow. Replace
+     them with the flat input surface and one line chevron. */
+  select{-webkit-appearance:none;appearance:none;cursor:pointer;padding-right:36px;
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238c8e95' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat:no-repeat;background-position:right 12px center;background-size:16px 16px}
+  select:hover{border-color:rgba(238,240,245,.16)}
+  select option{background:var(--card);color:var(--text)}
   textarea{padding:12px}
   textarea{min-height:128px;font-family:var(--mono);font-size:13px;line-height:1.6;resize:vertical}
   input::placeholder,textarea::placeholder{color:var(--muted)}
   input:focus,textarea:focus,select:focus{outline:none;border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
-  .btn{background:#eef0f5;color:#11141c;border:1px solid rgba(255,255,255,.35);height:40px;padding:0 16px;border-radius:8px;
+  .btn{background:#eef0f5;color:#111113;border:1px solid rgba(255,255,255,.35);height:40px;padding:0 16px;border-radius:8px;
     display:inline-flex;align-items:center;justify-content:center;
     font-weight:500;font-size:14px;cursor:pointer;white-space:nowrap;
     box-shadow:inset 0 1px 0 rgba(255,255,255,.12);
@@ -99,7 +109,7 @@
     box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
   .cat .n{color:var(--muted);font-size:12px;font-family:var(--mono)}
   .cat.on .n{color:var(--accent)}
-  aside select{height:32px;font-size:13px;padding:0 10px}
+  aside select{height:32px;font-size:13px;padding:0 30px 0 10px;background-position:right 10px center}
 
   .viewtoggle{display:inline-flex;gap:2px;background:var(--deep);border:1px solid var(--line);
     border-radius:10px;padding:3px;height:40px;align-items:center;width:120px;flex:none}
@@ -111,10 +121,10 @@
   .viewtoggle button.on{background:var(--raised);color:var(--text);
     box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
   #search{padding-left:34px;
-    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238a93a7' stroke-width='1.75' stroke-linecap='round'%3E%3Ccircle cx='10.5' cy='10.5' r='6.5'/%3E%3Cpath d='M15.5 15.5 21 21'/%3E%3C/svg%3E");
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238c8e95' stroke-width='1.75' stroke-linecap='round'%3E%3Ccircle cx='10.5' cy='10.5' r='6.5'/%3E%3Cpath d='M15.5 15.5 21 21'/%3E%3C/svg%3E");
     background-repeat:no-repeat;background-position:12px center;background-size:16px 16px}
   #search::-webkit-search-cancel-button{-webkit-appearance:none;width:16px;height:16px;cursor:pointer;
-    background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238a93a7' stroke-width='1.75' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M18 6L6 18'/%3E%3C/svg%3E") center/11px no-repeat}
+    background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238c8e95' stroke-width='1.75' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M18 6L6 18'/%3E%3C/svg%3E") center/11px no-repeat}
   .stats{color:var(--muted);font-size:13px;font-family:var(--mono);margin-bottom:16px}
   .stats b{color:var(--secondary);font-weight:500}
   .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(308px,100%),1fr));gap:16px}
@@ -157,10 +167,11 @@
   .star-ico{width:13px;height:13px}
   .btn .ico{margin-left:6px}
   .card .foot .links a,.compare-table th a{display:inline-flex;align-items:center;gap:4px}
-  .card .foot{display:flex;gap:8px;align-items:center}
-  .card .foot select{flex:0 1 auto;width:auto;min-width:0;max-width:min(62%,240px);height:32px;font-size:14px;
-    padding:0 2px 0 0;color:var(--muted);
-    background:transparent;border-color:transparent;cursor:pointer}
+  .card .foot{display:flex;gap:4px 8px;align-items:center;flex-wrap:wrap}
+  .card .foot select{flex:0 1 auto;width:auto;min-width:0;max-width:100%;height:32px;font-size:14px;
+    padding:0 24px 0 0;color:var(--muted);
+    background-color:transparent;border-color:transparent;cursor:pointer;
+    background-position:right 4px center}
   .card .foot select:hover{border-color:var(--line);color:var(--secondary)}
   .card .foot .links{margin-left:auto;display:flex;gap:16px;font-size:14px;font-weight:500}
   .archived{color:var(--danger)}
@@ -169,11 +180,10 @@
   .empty svg{width:28px;height:28px;fill:none;stroke:var(--muted);stroke-width:1.5;margin-bottom:12px}
   .empty p{margin:0}
   .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);
-    background:rgba(26,30,40,.94);backdrop-filter:blur(16px) saturate(160%);
-    -webkit-backdrop-filter:blur(16px) saturate(160%);
+    background:var(--raised);
     border:1px solid rgba(229,72,77,.45);color:#f1c9c9;padding:12px 20px;
     border-radius:12px;max-width:min(680px,92vw);font-size:14px;z-index:50;display:none}
-  .toast.ok{background:rgba(26,30,40,.94);border-color:rgba(76,195,138,.45);color:#c9e8d8}
+  .toast.ok{border-color:rgba(76,195,138,.45);color:#c9e8d8}
   .toast .toast-action{margin-left:14px;background:none;border:0;color:inherit;
     font:inherit;font-weight:500;text-decoration:underline;cursor:pointer;padding:0}
   .loading{text-align:center;color:var(--muted);padding:48px;font-size:14px}
@@ -185,14 +195,8 @@
   footer{border-top:1px solid var(--line);color:var(--muted);font-size:13px;
     text-align:center;padding:24px}
   @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
-  @media (prefers-reduced-transparency: reduce){
-    .bulkbar{background:var(--raised);backdrop-filter:none;-webkit-backdrop-filter:none}
-    .drawer,.triage-card{background:var(--card);backdrop-filter:none;-webkit-backdrop-filter:none}
-    .toast{background:var(--raised);backdrop-filter:none;-webkit-backdrop-filter:none}
-    .toast.ok{background:var(--raised)}
-  }
   @media (prefers-contrast: more){
-    :root{--line:rgba(238,240,245,.28);--muted:#aab1c1;--secondary:#c3c9d6}
+    :root{--line:rgba(238,240,245,.28);--muted:#b0b2b9;--secondary:#d0d2d8}
   }
   .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
   .saved{color:var(--muted);font-size:12px;font-family:var(--mono);margin-left:8px}
@@ -216,11 +220,10 @@
   #newCatRow[hidden]{display:none}
   #newCatRow input{height:32px}
   .oauthcode{font-family:var(--mono);font-size:20px;letter-spacing:.18em;color:var(--accent)}
-  .triage{position:fixed;inset:0;z-index:45;background:rgba(4,5,8,.6);
+  .triage{position:fixed;inset:0;z-index:45;background:rgba(0,0,0,.6);
     display:none;align-items:center;justify-content:center;padding:20px}
   .triage.on{display:flex}
-  .triage-card{background:rgba(17,20,28,.92);backdrop-filter:blur(24px) saturate(180%);
-    -webkit-backdrop-filter:blur(24px) saturate(180%);border:1px solid var(--line);border-radius:16px;
+  .triage-card{background:var(--card);border:1px solid var(--line);border-radius:16px;
     width:min(640px,100%);max-height:92dvh;overflow-y:auto;padding:24px}
   .triage-card h2{font-size:26px;line-height:32px;font-weight:500;margin:0 0 4px}
   .triage .progress{height:4px;background:var(--raised);border-radius:2px;margin:16px 0}
@@ -253,7 +256,7 @@
   .badge-count{background:none;color:var(--accent);
     font-family:var(--mono);font-size:12px;padding:0;margin-left:6px;line-height:16px;
     display:inline-flex;align-items:center}
-  .inbox{position:fixed;inset:0;z-index:46;background:rgba(4,5,8,.6);
+  .inbox{position:fixed;inset:0;z-index:46;background:rgba(0,0,0,.6);
     display:none;align-items:flex-start;justify-content:center;padding:72px 20px 20px}
   .inbox.on{display:flex}
   .inbox-card{background:var(--card);border:1px solid var(--line);border-radius:16px;
@@ -273,14 +276,14 @@
   .compare-table th{color:var(--muted);font-weight:500;font-size:12px}
   .compare-table td.best{color:var(--accent)}
   .bulkbar{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:44;
-    background:rgba(26,30,40,.8);backdrop-filter:blur(20px) saturate(180%);
-    -webkit-backdrop-filter:blur(20px) saturate(180%);
+    background:var(--raised);
     border:1px solid var(--line);border-radius:12px;
     padding:10px 12px;display:none;gap:8px;align-items:center;flex-wrap:wrap;
     max-width:min(1120px,94vw);flex-wrap:nowrap;overflow-x:auto;box-shadow:0 12px 40px rgba(0,0,0,.45)}
   .bulkbar.on{display:flex}
   .bulkbar .count{font-family:var(--mono);font-size:13px;line-height:16px;color:var(--secondary);padding:0 8px;white-space:nowrap}
   .bulkbar select,.bulkbar input{height:32px;width:auto;font-size:14px;padding:0 12px}
+  .bulkbar select{padding-right:30px;background-position:right 10px center}
   .bulkbar .btn.small{padding:0 12px}
   .card .pick{position:absolute;top:16px;right:16px;width:24px;height:24px;
     border-radius:6px;border:1px solid var(--line);background:var(--deep);
@@ -335,15 +338,15 @@
   .ptag{font-size:12px;color:var(--secondary);background:var(--raised);cursor:pointer;
     border:1px solid transparent;
     border-radius:6px;padding:0 8px;height:24px;display:inline-flex;align-items:center}
-  .overlay{position:fixed;inset:0;background:rgba(4,5,8,.6);z-index:40;
+  .overlay{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:40;
     opacity:0;pointer-events:none;transition:opacity 180ms var(--ease)}
   .overlay.on{opacity:1;pointer-events:auto}
   .drawer{position:fixed;top:0;right:0;height:100dvh;width:min(520px,94vw);z-index:41;
-    background:rgba(17,20,28,.88);backdrop-filter:blur(24px) saturate(180%);
-    -webkit-backdrop-filter:blur(24px) saturate(180%);
+    background:var(--card);
     border-left:1px solid var(--line);overflow-y:auto;
-    transform:translateX(100%);transition:transform 240ms var(--ease);padding:24px}
-  .drawer.on{transform:none}
+    transform:translateX(100%);transition:transform 240ms var(--ease),box-shadow 240ms var(--ease);padding:24px;
+    box-shadow:-24px 0 64px rgba(0,0,0,0)}
+  .drawer.on{transform:none;box-shadow:-24px 0 64px rgba(0,0,0,.45)}
   .drawer .close{position:absolute;top:20px;right:20px}
   .drawer h2{font-size:22px;line-height:28px;font-weight:500;margin:0 88px 4px 0}
   .drawer .sub{color:var(--muted);font-size:13px;line-height:18px;margin-bottom:16px}
@@ -359,7 +362,7 @@
     word-break:break-word;background:var(--deep);border:1px solid var(--line);
     border-radius:12px;padding:16px;max-height:420px;overflow-y:auto;font-family:inherit}
   .drawer label{display:block;font-size:13px;line-height:16px;color:var(--muted);margin:16px 0 8px}
-  .drawer select{height:40px;font-size:14px;padding:0 12px}
+  .drawer select{height:40px;font-size:14px;padding:0 36px 0 12px}
   .drawer textarea{min-height:76px;font-family:inherit;font-size:14px}
   .release{font-size:14px;color:var(--secondary)}
   .release b{color:var(--text);font-weight:500;font-family:var(--mono);font-size:13px}
@@ -369,13 +372,15 @@
   body{height:100dvh;overflow:hidden;font-size:14px}
   .window{display:grid;grid-template-columns:268px minmax(0,1fr);grid-template-rows:minmax(0,1fr);height:100dvh}
   .sidebar{
-    background:rgba(19,22,31,.78);backdrop-filter:blur(24px) saturate(180%);
-    -webkit-backdrop-filter:blur(24px) saturate(180%);
+    background:var(--chrome);backdrop-filter:blur(24px);
+    -webkit-backdrop-filter:blur(24px);
     border-right:1px solid var(--line);
     overflow-y:auto;overscroll-behavior:contain;padding:20px var(--side-pad) 16px;display:flex;flex-direction:column}
-  .brand{padding:0 8px 16px}
-  .brand .logo{font-size:16px;line-height:24px}
-  .brand .tag{margin:4px 0 0 24px;font-size:12px;line-height:16px}
+  .brand{display:flex;align-items:center;gap:10px;padding:0 8px 16px}
+  .brand-logo{display:block;width:36px;height:auto;flex:none}
+  .brand-text{min-width:0}
+  .brand .logo{font-size:17px;line-height:22px}
+  .brand .tag{margin:2px 0 0;font-size:12px;line-height:16px}
   .sidebar .importer,body.has-catalog .sidebar .importer{background:none;border:0;
     border-radius:0;padding:0 0 16px;border-bottom:1px solid var(--line);margin-bottom:0}
   .sidebar .tabs{display:grid;grid-template-columns:1fr 1fr;width:100%;margin-bottom:8px}
@@ -395,32 +400,30 @@
   .sidebar .cat.on{background:var(--raised);color:var(--text);box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
   .sidebar .newcat{padding:0 8px;font-size:14px}
   .sidebar #newCatRow{padding:0}
-  .sidebar select{width:100%;margin:0;background:rgba(7,8,13,.55)}
+  .sidebar select{width:100%;margin:0}
   .side-foot{margin-top:auto;padding:20px 8px 0;color:var(--muted);font-size:12px;line-height:16px}
   /* Grid items default to min-height:auto (content height); min-height:0 lets
      .content shrink to the window so .scroll gets a bounded height and scrolls. */
   .content{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--bg)}
   .topbar{height:auto;min-height:64px;padding:12px var(--content-pad);display:flex;align-items:center;gap:8px;
     flex-wrap:wrap;border-bottom:1px solid var(--line);position:static;
-    background:rgba(11,13,20,.72);backdrop-filter:blur(20px) saturate(180%);
-    -webkit-backdrop-filter:blur(20px) saturate(180%)}
+    background:var(--chrome);backdrop-filter:blur(20px);
+    -webkit-backdrop-filter:blur(20px)}
   .titleblock{min-width:0}
   .titleblock h1{font-size:17px;font-weight:500;margin:0;line-height:20px;
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .titleblock .stats{margin:0;font-size:12px;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .topbar #search{width:220px;flex:none;background-color:rgba(7,8,13,.55)}
+  .topbar #search{width:220px;flex:none}
   .tb-sep{width:1px;height:24px;background:var(--line);margin:0;flex:none}
   /* Secondary file actions wrap as one group, right-aligned on their own row,
      so a single button never drops onto a line alone. */
   .tb-actions{display:flex;align-items:center;gap:8px;flex:none;margin-left:auto}
   .filterbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px var(--content-pad);
     border-bottom:1px solid var(--line);
-    background:rgba(11,13,20,.55);backdrop-filter:blur(20px) saturate(180%);
-    -webkit-backdrop-filter:blur(20px) saturate(180%)}
-  .filterbar select{width:auto;max-width:100%;background-color:rgba(7,8,13,.55)}
-  .filterbar .btn.ghost,.topbar .btn.ghost{background:rgba(26,30,40,.65)}
+    background:var(--chrome);backdrop-filter:blur(20px);
+    -webkit-backdrop-filter:blur(20px)}
+  .filterbar select{width:auto;max-width:100%}
   .topbar .btn.small,.filterbar .btn{padding:0 12px}
-  .filterbar .btn.ghost:hover,.topbar .btn.ghost:hover{background:var(--hover-raised)}
   .scroll{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:20px var(--content-pad) 40px;animation:rise 400ms var(--ease)}
   .scroll:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:0}
   .scroll footer{border:0;text-align:left;padding:24px 0 0;font-size:12px;line-height:16px}
@@ -434,19 +437,19 @@
   .empty .glyph{width:72px;height:72px;margin:0 auto 20px;border-radius:18px;
     background:var(--raised);border:1px solid var(--line);
     display:flex;align-items:center;justify-content:center}
-  .empty .glyph svg{width:34px;height:34px;fill:var(--accent);stroke:none;margin:0}
+  .empty .glyph img{display:block;height:46px;width:auto}
   .empty h2{font-size:20px;font-weight:500;color:var(--text);margin:0 0 8px}
   .empty p{max-width:46ch;margin:0 auto;line-height:1.6}
   .empty .facts{margin-top:20px;font-family:var(--mono);font-size:12px}
   .empty .facts span{margin:0 10px}
-  .drawer{width:min(400px,94vw);box-shadow:-24px 0 64px rgba(0,0,0,.45)}
+  .drawer{width:min(400px,94vw)}
   .triage-card{border-radius:20px;box-shadow:0 32px 80px rgba(0,0,0,.55);
     animation:sheet 280ms var(--ease)}
   @keyframes sheet{from{opacity:0;transform:translateY(16px) scale(.985)}to{opacity:1;transform:none}}
   .bulkbar{border-radius:12px;padding:8px 12px}
   .bulkbar input{width:144px}
   @media (prefers-reduced-transparency: reduce){
-    .sidebar,.topbar,.filterbar{background:var(--card);backdrop-filter:none;-webkit-backdrop-filter:none}
+    .sidebar,.topbar,.filterbar{background:var(--bg);backdrop-filter:none;-webkit-backdrop-filter:none}
   }
   @media(max-width:1400px){.topbar #search{width:190px}}
   @media(max-width:1180px){
@@ -456,7 +459,7 @@
   @media(max-width:860px){
     body{height:auto;overflow:auto}
     .window{grid-template-columns:1fr;grid-template-rows:auto;height:auto}
-    .sidebar{border-right:0;border-bottom:1px solid var(--line);overflow:visible;padding:16px}
+    .sidebar{border-right:0;border-bottom:1px solid var(--line);overflow:visible;padding:16px;min-width:0}
     .brand{padding:0 8px 12px}
     .sidebar .importer,body.has-catalog .sidebar .importer{padding-bottom:16px}
     .side-foot{display:none}
@@ -464,7 +467,7 @@
     .topbar #search{flex:1 1 180px;width:auto}
     .scroll{overflow:visible;overscroll-behavior:auto;padding:16px 16px 40px}
     .scroll:focus-visible{outline-offset:2px}
-    #cats{display:flex;overflow-x:auto;gap:6px;padding-bottom:6px;scrollbar-width:none}
+    #cats{display:flex;overflow-x:auto;gap:6px;padding-bottom:6px;scrollbar-width:none;min-width:0}
     #cats::-webkit-scrollbar{display:none}
     #cats .catwrap{flex:none}
     #cats .cat{width:auto;border:1px solid var(--line)}
@@ -518,8 +521,11 @@
 <div class="window">
   <aside class="sidebar" aria-label="Library">
     <div class="brand">
-      <div class="logo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.9 6.2 6.8.8-5 4.7 1.3 6.7L12 17.6l-6 3.3 1.3-6.7-5-4.7 6.8-.8z"/></svg>StarYard</div>
-      <div class="tag">Your GitHub stars, organized</div>
+      <img class="brand-logo" src="/logo.svg" alt="" width="36" height="39">
+      <div class="brand-text">
+        <div class="logo">StarYard</div>
+        <div class="tag">Your GitHub stars, organized</div>
+      </div>
     </div>
 
     <div class="importer">
@@ -533,7 +539,7 @@
         <div class="hint">Public data only — no login needed. Up to 1,000 starred repos.</div>
       </div>
       <div id="paneList" hidden>
-        <label class="sr" for="repoList">Repos to enrich, one per line</label><textarea id="repoList" placeholder="One repo per line — owner/repo or a GitHub URL:&#10;ollama/ollama&#10;https://github.com/dolphin-emu/dolphin&#10;zed-industries/zed"></textarea>
+        <label class="sr" for="repoList">Repos to enrich, one per line</label><textarea id="repoList" placeholder="owner/repo or GitHub URL"></textarea>
         <button class="btn" id="loadList">Enrich This List</button>
         <button class="btn ghost" id="loadSample">Try a Sample List</button>
       </div>
@@ -1205,7 +1211,7 @@ function render(){
   if(!repos.length){
     if(loadError){
       $("results").innerHTML = '<div class="empty"><div class="glyph">' +
-        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.9 6.2 6.8.8-5 4.7 1.3 6.7L12 17.6l-6 3.3 1.3-6.7-5-4.7 6.8-.8z"/></svg></div>' +
+        '<img src="/logo.svg" alt=""></div>' +
         "<h2>Couldn't load projects</h2><p>" + esc(loadError) + "</p>" +
         (lastLoadAction
           ? '<p style="margin-top:20px"><button class="btn" id="retryLoad">Retry</button></p>'
@@ -1215,7 +1221,7 @@ function render(){
     }
     if(source){
       // Loaded successfully, just empty — not the first-run pitch.
-      $("results").innerHTML = '<div class="empty"><div class="glyph"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.9 6.2 6.8.8-5 4.7 1.3 6.7L12 17.6l-6 3.3 1.3-6.7-5-4.7 6.8-.8z"/></svg></div>' +
+      $("results").innerHTML = '<div class="empty"><div class="glyph"><img src="/logo.svg" alt=""></div>' +
         "<h2>No projects in " + esc(source) + " yet</h2>" +
         "<p>That source loaded fine — it just has nothing in it. " +
         (sourceKind === "stars"
@@ -1225,7 +1231,7 @@ function render(){
       restoreFocus();
       return;
     }
-    $("results").innerHTML = '<div class="empty"><div class="glyph"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.9 6.2 6.8.8-5 4.7 1.3 6.7L12 17.6l-6 3.3 1.3-6.7-5-4.7 6.8-.8z"/></svg></div>' +
+    $("results").innerHTML = '<div class="empty"><div class="glyph"><img src="/logo.svg" alt=""></div>' +
       "<h2>Every star you saved, sorted by what it's for</h2>" +
       "<p>Load your GitHub stars from the sidebar, or paste a list of repos. " +
       "Each project is enriched and filed under AI, Emulation, Dev Tools, and more.</p>" +

@@ -91,6 +91,7 @@ near-free.
 src/main.rs            backend: fetch/enrich, categorization, state, OAuth
 src/lib.rs             exposes serve() for the desktop shell
 static/index.html.tmpl the whole UI, embedded in the binary
+static/staryard.svg    the logo, embedded in the binary and served at /logo.svg
 desktop/               Tauri shell around the same server + UI
 ```
 

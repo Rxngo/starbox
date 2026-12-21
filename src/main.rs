@@ -18,6 +18,7 @@ use tiny_http::{Header, Method, Response, Server, StatusCode};
 
 // The UI is embedded at compile time — the shipped binary is fully self-contained.
 const INDEX_HTML: &str = include_str!("../static/index.html.tmpl");
+const LOGO_SVG: &str = include_str!("../static/staryard.svg");
 const CACHE_TTL: Duration = Duration::from_secs(3600);
 const MAX_STARRED_PAGES: u32 = 10; // 100/page -> up to 1,000 starred repos
 const MAX_LIST_REPOS: usize = 500;
@@ -624,6 +625,7 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
 
     let result: Result<Response<std::io::Cursor<Vec<u8>>>, (u16, String)> = match (req.method(), path.as_str()) {
         (Method::Get, "/") | (Method::Get, "/index.html") | (Method::Head, "/") => Ok(html_response(INDEX_HTML)),
+        (Method::Get, "/logo.svg") | (Method::Head, "/logo.svg") => Ok(svg_response(LOGO_SVG)),
         (Method::Get, "/api/health") => Ok(json_response(json!({"ok": true, "app": "staryard"}))),
         (Method::Get, "/api/state") => Ok(json_response(read_state())),
         (Method::Get, "/api/oauth/status") => Ok(json_response(
@@ -668,7 +670,7 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
         }
         (_, "/") | (_, "/index.html") | (_, "/api/health") | (_, "/api/starred")
         | (_, "/api/detail") | (_, "/api/enrich") | (_, "/api/releases") | (_, "/api/unstar") | (_, "/api/lists-sync") | (_, "/api/export") | (_, "/api/state")
-        | (_, "/api/oauth/status") | (_, "/api/oauth/start") | (_, "/api/oauth/poll") => {
+        | (_, "/api/oauth/status") | (_, "/api/oauth/start") | (_, "/api/oauth/poll") | (_, "/logo.svg") => {
             Err((405, "Method not allowed.".into()))
         }
         _ => Err((404, "Not found".into())),
@@ -2185,7 +2187,14 @@ fn html_response(body: &str) -> Response<std::io::Cursor<Vec<u8>>> {
         .with_header(Header::from_bytes(&b"Cache-Control"[..], &b"no-store"[..]).unwrap())
         .with_header(Header::from_bytes(&b"X-Content-Type-Options"[..], &b"nosniff"[..]).unwrap())
         .with_header(Header::from_bytes(&b"Content-Security-Policy"[..],
-            &b"default-src 'self'; img-src https: data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'"[..]).unwrap())
+            &b"default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'"[..]).unwrap())
+}
+
+fn svg_response(body: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    Response::from_string(body)
+        .with_header(Header::from_bytes(&b"Content-Type"[..], &b"image/svg+xml; charset=utf-8"[..]).unwrap())
+        .with_header(Header::from_bytes(&b"Cache-Control"[..], &b"no-store"[..]).unwrap())
+        .with_header(Header::from_bytes(&b"X-Content-Type-Options"[..], &b"nosniff"[..]).unwrap())
 }
 
 fn json_response(value: Value) -> Response<std::io::Cursor<Vec<u8>>> {

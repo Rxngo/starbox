@@ -27,38 +27,28 @@ case "$tauri_ver" in
 esac
 
 
-# App icon is generated (the repo sync is text-only): amber star on ink.
+# App icon: the StarYard logo (static/staryard.svg) on an ink rounded tile,
+# wrapped in a square SVG so `cargo tauri icon` rasterizes every icon size.
 python3 - <<'PYEOF'
-import struct, zlib, math, os
-W=1024; cx=cy=W/2; R=W*0.36; r=R*0.45; pts=[]
-for i in range(10):
-    ang=-math.pi/2 + i*math.pi/5; rad=R if i%2==0 else r
-    pts.append((cx+rad*math.cos(ang), cy+rad*math.sin(ang)))
-def inside(x,y):
-    c=False; j=len(pts)-1
-    for i in range(len(pts)):
-        xi,yi=pts[i]; xj,yj=pts[j]
-        if ((yi>y)!=(yj>y)) and (x < (xj-xi)*(y-yi)/(yj-yi)+xi): c=not c
-        j=i
-    return c
-raw=b""
-for y in range(W):
-    raw+=b"\x00"
-    for x in range(W):
-        m=128
-        corner=(x<m and y<m and (x-m)**2+(y-m)**2>m*m) or (x>W-m and y<m and (x-(W-m))**2+(y-m)**2>m*m) or (x<m and y>W-m and (x-m)**2+(y-(W-m))**2>m*m) or (x>W-m and y>W-m and (x-(W-m))**2+(y-(W-m))**2>m*m)
-        raw+=bytes((0,0,0,0)) if corner else bytes((242,194,48,255)) if inside(x,y) else bytes((11,13,20,255))
-def chunk(t,data):
-    return struct.pack(">I",len(data))+t+data+struct.pack(">I",zlib.crc32(t+data)&0xffffffff)
-png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",W,W,8,6,0,0,0))+chunk(b"IDAT",zlib.compress(raw,6))+chunk(b"IEND",b"")
+import os, re
+src = open("static/staryard.svg").read()
+vb = re.search(r'viewBox="([\d.\s]+)"', src).group(1).split()
+lw, lh = float(vb[2]), float(vb[3])
+inner = re.search(r"<svg[^>]*>(.*)</svg>\s*$", src, re.S).group(1)
+W, H, R = 1024, 820, 128
+s = H / lh
+tx, ty = (W - lw * s) / 2, (W - H) / 2
+wrap = ('<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">\n'
+        f'<rect x="0" y="0" width="1024" height="1024" rx="{R}" fill="#0b0d14"/>\n'
+        f'<g transform="translate({tx:.2f} {ty:.2f}) scale({s:.6f})">{inner}</g>\n</svg>\n')
 os.makedirs("desktop/src-tauri/icons", exist_ok=True)
-open("desktop/src-tauri/icons/icon.png","wb").write(png)
+open("desktop/src-tauri/icons/icon.svg", "w").write(wrap)
 PYEOF
 
 # Turn the 1024px source into the full desktop icon set (icon.icns, icon.ico,
 # PNGs). tauri-bundler rejects a lone 1024px icon.png with "No matching IconType".
 # Mobile icons aren't used by this desktop app.
-(cd desktop/src-tauri && cargo tauri icon icons/icon.png)
+(cd desktop/src-tauri && cargo tauri icon icons/icon.svg)
 rm -rf desktop/src-tauri/icons/android desktop/src-tauri/icons/ios
 
 cd desktop/src-tauri
