@@ -891,9 +891,9 @@ function store(key, value){
 // a moved, updated or restored state.json. The dirty flag and base version
 // live in memory per tab (seeded from localStorage on load), so one tab's
 // save cannot lend its version to another tab's older copy.
-function localVersion(){ try{ return Number(localStorage.getItem("starbox.updated_at") || 0) || 0; }catch(e){ return 0; } }
 let dirtyFlag = (() => { try{ return localStorage.getItem("starbox.dirty") === "1"; }catch(e){ return false; } })();
-let syncBase = localVersion();
+let syncBase = (() => { try{ return Number(localStorage.getItem("starbox.updated_at") || 0) || 0; }catch(e){ return 0; } })();
+let syncBusy = false, adoptSeq = 0, adoptApplied = 0;
 function isDirty(){ return dirtyFlag; }
 function markDirty(){ dirtyFlag = true; try{ localStorage.setItem("starbox.dirty", "1"); }catch(e){} }
 function clearDirty(){ dirtyFlag = false; try{ localStorage.removeItem("starbox.dirty"); }catch(e){} }
@@ -903,19 +903,21 @@ function scheduleSync(){
 }
 async function syncState(){
   syncTimer = null;
+  // One save at a time: a second request would carry the old base and get 409.
+  if(syncBusy){ scheduleSync(); return; }
+  syncBusy = true;
   const base = syncBase;
-  const updated_at = Math.max(Date.now(), base + 1);
   try{
     const res = await fetch("/api/state", {method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({repos, source, overrides, personal, customCats, inbox, collections,
-        username: $("username").value.trim(), list: $("repoList").value, updated_at,
-        base_updated_at: base,
+        username: $("username").value.trim(), list: $("repoList").value, base_updated_at: base,
         lastLoad: Number(localStorage.getItem("starbox.lastLoad") || 0), sourceKind})});
     if(res.ok){
-      // Trust the version the server reports (it clamps a fast local clock).
-      let savedAt = updated_at;
-      try{ const out = await res.json(); if(out && Number(out.updated_at) > 0) savedAt = Number(out.updated_at); }catch(e){}
+      // The server assigns the stored version; use it as the next base.
+      let savedAt = 0;
+      try{ const out = await res.json(); if(out && Number.isSafeInteger(out.updated_at) && out.updated_at > 0) savedAt = out.updated_at; }catch(e){}
+      if(!savedAt){ adoptServerState(); return; }
       syncBase = savedAt;
       try{ localStorage.setItem("starbox.updated_at", String(savedAt)); }catch(e){}
       if(!syncTimer) clearDirty();
@@ -927,22 +929,32 @@ async function syncState(){
       $("syncNote").textContent = "Couldn't save to ~/.starbox (HTTP " + res.status + ") — browser copy still holds your data.";
     }
   }catch(e){ $("syncNote").textContent = "Couldn't reach the local server — browser copy still holds your data."; }
+  finally{ syncBusy = false; }
 }
 async function adoptServerState(){
+  const seq = ++adoptSeq;
   let data;
   try{
     const res = await fetch("/api/state");
     if(!res.ok) return;
     data = await res.json();
   }catch(e){ return; }
+  if(seq < adoptApplied) return; // an even newer response was already applied
   if(!data || data.error) return;
-  if(data.empty) { if(repos.length || isDirty()) scheduleSync(); return; }
-  const serverAt = Number(data.updated_at || 0) || 0;
+  if(data.empty){
+    // Nothing on disk: keep the local catalog and let the server store it.
+    if(repos.length || isDirty()){ markDirty(); scheduleSync(); }
+    return;
+  }
+  const rawAt = data.updated_at;
+  const serverAt = Number.isSafeInteger(rawAt) && rawAt >= 0 ? rawAt : 0;
   // Only unsaved browser edits that sit on the exact version now on disk may
   // go up. In every other case the file is the newer copy: adopt it.
   if(serverAt > 0 && isDirty() && syncBase === serverAt){ scheduleSync(); return; }
+  adoptApplied = seq;
   clearTimeout(syncTimer); syncTimer = null;
   adoptingServerState = true;
+  let migrated = false;
   try{
   repos = (Array.isArray(data.repos) ? data.repos : []).map(normalizeRepo).filter(Boolean);
   source = data.source || "";
@@ -968,11 +980,13 @@ async function adoptServerState(){
   }
   if(data.lastLoad) store("starbox.lastLoad", String(data.lastLoad));
   if(data.sourceKind){ sourceKind = data.sourceKind; store("starbox.sourceKind", sourceKind); }
-  migrateKeys();
+  migrated = migrateKeys();
   syncBase = serverAt;
   try{ localStorage.setItem("starbox.updated_at", String(serverAt)); }catch(e){}
   clearDirty();
   }finally{ adoptingServerState = false; }
+  // A key migration of adopted server data is a real edit: save it back.
+  if(migrated){ markDirty(); scheduleSync(); }
   $("syncNote").textContent = "Catalog and notes loaded from ~/.starbox.";
   render(); renderCollections(); renderChangesBadge();
 }
@@ -1040,6 +1054,7 @@ function migrateKeys(){
     store("starbox.personal", JSON.stringify(personal));
     store("starbox.overrides", JSON.stringify(overrides));
   }
+  return changed;
 }
 function haystack(r){
   let h = hayCache.get(r);
@@ -1856,8 +1871,7 @@ window.addEventListener("beforeunload", () => {
   try{
     const base = syncBase;
     const payload = JSON.stringify({repos, source, overrides, personal, customCats, inbox, collections,
-      username: $("username").value.trim(), list: $("repoList").value,
-      updated_at: Math.max(Date.now(), base + 1), base_updated_at: base,
+      username: $("username").value.trim(), list: $("repoList").value, base_updated_at: base,
       lastLoad: Number(localStorage.getItem("starbox.lastLoad") || 0), sourceKind});
     navigator.sendBeacon("/api/state", new Blob([payload], {type: "application/json"}));
   }catch(e){}
@@ -3483,6 +3497,9 @@ window.addEventListener("storage", e => {
   // Another tab edited: adopt its state instead of clobbering it.
   if(e.key === "starbox.updated_at") adoptServerState();
 });
+// A page restored from the back/forward cache may have flushed on unload;
+// re-read the file before trusting the in-memory base again.
+window.addEventListener("pageshow", e => { if(e.persisted) adoptServerState(); });
 render();
 adoptServerState().then(() => {
   checkReleases();

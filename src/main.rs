@@ -86,6 +86,43 @@ fn parse_state_object(text: &str) -> Option<Value> {
     }
 }
 
+// Stored version numbers are millisecond timestamps. The write guard and the
+// HTTP GET both treat a missing, non-integer or JS-unsafe value as version 0
+// so the browser and the server always agree on the version on disk.
+fn state_version(obj: &Value) -> Option<u64> {
+    obj.get("updated_at").and_then(|v| v.as_u64()).filter(|n| *n <= (1u64 << 53) - 1)
+}
+
+// Atomic state.json write (temp file + fsync + rename + dir fsync), 0600.
+fn write_state_atomic(dir: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos()).unwrap_or(0);
+    let tmp = dir.join(format!("state.json.tmp-{}-{nanos}", std::process::id()));
+    {
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        let _ = f.sync_all();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, dir.join("state.json"))?;
+    #[cfg(unix)]
+    if let Ok(d) = std::fs::File::open(dir) { let _ = d.sync_all(); }
+    Ok(())
+}
+
 fn backup_state_in(dir: &std::path::Path) -> Option<Value> {
     std::fs::read_to_string(dir.join("state.json.bak"))
         .ok()
@@ -104,7 +141,14 @@ fn quarantine_corrupt_state(dir: &std::path::Path) {
 }
 
 fn read_state() -> Value {
-    read_state_in(&data_dir())
+    let mut v = read_state_in(&data_dir());
+    // Report the version number the write guard checks against.
+    if v.get("updated_at").is_some() && state_version(&v).is_none() {
+        if let Some(obj) = v.as_object_mut() {
+            obj.insert("updated_at".into(), json!(0));
+        }
+    }
+    v
 }
 
 fn read_state_in(dir: &std::path::Path) -> Value {
@@ -117,8 +161,17 @@ fn read_state_in(dir: &std::path::Path) -> Value {
                 // empty (the next sync would overwrite whatever was in there),
                 // then recover the last good backup if there is one.
                 quarantine_corrupt_state(dir);
+                // Put the backup back as the primary so later writes are
+                // version-checked against the recovered state. Only when the
+                // corrupt file was really moved aside (never clobber it).
+                let quarantined = !dir.join("state.json").exists();
                 match backup_state_in(dir) {
                     Some(mut v) => {
+                        if quarantined {
+                            if let Ok(bak) = std::fs::read_to_string(dir.join("state.json.bak")) {
+                                let _ = write_state_atomic(dir, &bak);
+                            }
+                        }
                         if let Some(obj) = v.as_object_mut() {
                             obj.insert("recovered".into(), json!(true));
                         }
@@ -150,20 +203,20 @@ fn write_state(body: &str) -> Result<Value, (u16, String)> {
 fn write_state_in(body: &str, dir: &std::path::Path) -> Result<Value, (u16, String)> {
     let mut parsed: Value = serde_json::from_str(body)
         .map_err(|_| (400, "State must be a JSON object.".to_string()))?;
-    let (incoming_updated, incoming_base) = {
+    let incoming_base = {
         let obj = parsed.as_object_mut()
             .ok_or((400, "State must be a JSON object.".to_string()))?;
         obj.remove("token"); // never persist credentials server-side
-        // Optional compare-and-swap base: the version of state.json the sender
-        // last loaded. It is checked against the file under the lock, then
-        // dropped (never persisted), so a browser copy that never saw the
-        // current file (after an update, a data move, or another tab's save)
-        // cannot overwrite it.
+        // Compare-and-swap base: the version of state.json the sender last
+        // loaded. It is checked against the file under the lock, then dropped
+        // (never persisted), so a browser copy that never saw the current
+        // file (after an update, a data move, or another tab's save) cannot
+        // overwrite it. The server assigns the stored version itself.
         let base = obj.remove("base_updated_at");
         // Shape validation: only known keys with sane types persist.
         const KNOWN: &[&str] = &["repos", "source", "overrides", "personal",
             "customCats", "inbox", "collections", "username", "list",
-            "updated_at", "lastLoad", "sourceKind", "schema_version"];
+            "lastLoad", "sourceKind", "schema_version"];
         obj.retain(|k, _| KNOWN.contains(&k.as_str()));
         if let Some(r) = obj.get("repos") {
             if !r.is_array() { return Err((400, "State repos must be an array.".into())); }
@@ -178,40 +231,42 @@ fn write_state_in(body: &str, dir: &std::path::Path) -> Result<Value, (u16, Stri
                 if !v.is_array() { return Err((400, format!("State {k} must be an array."))); }
             }
         }
-        // A future updated_at (clock skew / bad client) would 409 every
-        // later write forever — clamp to now.
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64).unwrap_or(0);
-        if let Some(u) = obj.get("updated_at").and_then(|v| v.as_u64()) {
-            if u > now_ms + 60_000 { obj.insert("updated_at".into(), json!(now_ms)); }
-        }
         obj.entry("schema_version").or_insert(json!(1));
-        (obj.get("updated_at").and_then(|v| v.as_u64()), base)
+        base
     };
-    // Stale-copy guard, checked under the lock against a fresh re-read so a
-    // concurrent write can't slip between the check and the rename. Every
-    // write to an existing versioned state must state the base version it was
-    // built on, and it must match the file exactly: an old cached copy (an
-    // outdated tab, an earlier app build's close-time flush, or a browser
-    // copy that predates a data move) can then never overwrite newer data.
-    // A base-less body cannot bypass the guard via updated_at either.
+    // Version guard, checked under the lock against the file itself so a
+    // concurrent write cannot slip between the check and the rename.
+    // state.json is authoritative: an existing state can only be replaced by
+    // a sender that names the exact version it loaded, and the server then
+    // assigns a strictly newer version. A missing or non-u64 stored version
+    // counts as 0, the same value the HTTP GET reports. A corrupt or
+    // unreadable primary is never overwritten here: the sender is told to
+    // reload, and the GET path quarantines it and recovers the backup.
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64).unwrap_or(0);
     let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let state_file = dir.join("state.json");
-    if let Ok(existing) = std::fs::read_to_string(&state_file) {
-        if let Some(prev) = parse_state_object(&existing) {
-            if let Some(stored) = prev.get("updated_at").and_then(|v| v.as_u64()) {
-                if incoming_base.as_ref().and_then(|v| v.as_u64()) != Some(stored) {
-                    return Err((409,
-                        "Saved state changed since this copy was loaded; reload to adopt it.".into()));
-                }
-                match incoming_updated {
-                    Some(incoming) if incoming >= stored => {}
-                    _ => return Err((409,
-                        "Saved state is newer than this copy; reload to adopt it.".into())),
-                }
+    let existing = match std::fs::read_to_string(&state_file) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err((500, format!("Could not read saved state: {e}"))),
+    };
+    let new_updated = match existing.as_deref().map(parse_state_object) {
+        None => now_ms, // no saved state yet: the first write is accepted
+        Some(None) => return Err((409,
+            "Saved state could not be read; reload to adopt it.".into())),
+        Some(Some(prev)) => {
+            let stored = state_version(&prev).unwrap_or(0);
+            if incoming_base.as_ref().and_then(|v| v.as_u64()) != Some(stored) {
+                return Err((409,
+                    "Saved state changed since this copy was loaded; reload to adopt it.".into()));
             }
+            now_ms.max(stored.saturating_add(1))
         }
+    };
+    if let Some(obj) = parsed.as_object_mut() {
+        obj.insert("updated_at".into(), json!(new_updated));
     }
     std::fs::create_dir_all(dir)
         .map_err(|e| (500, format!("Could not create {}: {e}", dir.display())))?;
@@ -220,49 +275,21 @@ fn write_state_in(body: &str, dir: &std::path::Path) -> Result<Value, (u16, Stri
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
-    // Keep the previous good copy (only if it still parses as an object —
-    // never overwrite the last good backup with a corrupt file), 0600.
-    if let Ok(prev) = std::fs::read_to_string(&state_file) {
-        if parse_state_object(&prev).is_some() {
-            let bak = dir.join("state.json.bak");
-            if std::fs::write(&bak, &prev).is_ok() {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&bak, std::fs::Permissions::from_mode(0o600));
-                }
+    // Keep the previous good copy as .bak, 0600. A corrupt primary never
+    // reaches this point, so the last good backup is never overwritten.
+    if let Some(prev) = existing.as_deref() {
+        let bak = dir.join("state.json.bak");
+        if std::fs::write(&bak, prev).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&bak, std::fs::Permissions::from_mode(0o600));
             }
         }
     }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos()).unwrap_or(0);
-    let tmp = dir.join(format!("state.json.tmp-{}-{nanos}", std::process::id()));
-    {
-        use std::io::Write;
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = opts.open(&tmp)
-            .map_err(|e| (500, format!("Could not write state: {e}")))?;
-        f.write_all(parsed.to_string().as_bytes())
-            .map_err(|e| (500, format!("Could not write state: {e}")))?;
-        let _ = f.sync_all();
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    }
-    std::fs::rename(&tmp, &state_file)
+    write_state_atomic(dir, &parsed.to_string())
         .map_err(|e| (500, format!("Could not save state: {e}")))?;
-    #[cfg(unix)]
-    if let Ok(d) = std::fs::File::open(dir) { let _ = d.sync_all(); }
-    Ok(json!({"ok": true, "path": state_file.display().to_string(), "updated_at": incoming_updated}))
+    Ok(json!({"ok": true, "path": state_file.display().to_string(), "updated_at": new_updated}))
 }
 
 /// GitHub OAuth device flow (optional). Register a free OAuth app at
@@ -3047,32 +3074,50 @@ mod tests {
     #[test]
     fn state_stale_guard_and_recovery() {
         let dir = temp_dir("stale");
-        write_state_in(r#"{"repos":[],"updated_at":200}"#, &dir).unwrap();
-        // Every overwrite must carry the base version: a stale base, a newer
-        // timestamp without a base, or missing/non-numeric values are rejected.
-        assert_eq!(write_state_in(r#"{"repos":[],"updated_at":100,"base_updated_at":200}"#, &dir).unwrap_err().0, 409);
-        assert_eq!(write_state_in(r#"{"repos":[],"updated_at":100}"#, &dir).unwrap_err().0, 409);
-        assert_eq!(write_state_in(r#"{"repos":[]}"#, &dir).unwrap_err().0, 409);
-        assert_eq!(write_state_in(r#"{"repos":[],"updated_at":"300"}"#, &dir).unwrap_err().0, 409);
-        assert_eq!(write_state_in(r#"{"repos":[],"updated_at":300,"source":"old-client"}"#, &dir).unwrap_err().0, 409);
-        assert_eq!(write_state_in(r#"{"repos":[],"updated_at":300,"base_updated_at":100}"#, &dir).unwrap_err().0, 409);
-        // Newer copy based on the stored version wins and leaves .bak.
-        write_state_in(r#"{"repos":[],"updated_at":300,"base_updated_at":200,"source":"new"}"#, &dir).unwrap();
-        assert_eq!(read_state_in(&dir)["source"], "new");
-        // Corrupt primary (incl. non-object JSON) recovers from .bak.
+        let out = write_state_in(r#"{"repos":[],"source":"first"}"#, &dir).unwrap();
+        let v1 = out["updated_at"].as_u64().unwrap();
+        assert!(v1 > 0);
+        // Every overwrite must carry the exact base version: a stale base, a
+        // missing base or a non-numeric base is rejected.
+        assert_eq!(write_state_in(r#"{"repos":[],"base_updated_at":0,"source":"stale"}"#, &dir).unwrap_err().0, 409);
+        assert_eq!(write_state_in(&format!(r#"{{"repos":[],"base_updated_at":{},"source":"stale"}}"#, v1 - 1), &dir).unwrap_err().0, 409);
+        assert_eq!(write_state_in(r#"{"repos":[],"source":"no-base"}"#, &dir).unwrap_err().0, 409);
+        assert_eq!(write_state_in(&format!(r#"{{"repos":[],"base_updated_at":"{v1}","source":"bad-base"}}"#), &dir).unwrap_err().0, 409);
+        assert_eq!(read_state_in(&dir)["source"], "first");
+        // Matching base wins, the server assigns a strictly newer version,
+        // and the previous good state stays as .bak.
+        let out = write_state_in(&format!(r#"{{"repos":[],"base_updated_at":{v1},"source":"new"}}"#), &dir).unwrap();
+        let v2 = out["updated_at"].as_u64().unwrap();
+        assert!(v2 > v1);
+        let stored = read_state_in(&dir);
+        assert_eq!(stored["source"], "new");
+        assert_eq!(stored["updated_at"], v2);
+        assert_eq!(parse_state_object(&std::fs::read_to_string(dir.join("state.json.bak")).unwrap()).unwrap()["source"], "first");
+        // The old base cannot be replayed once the version moved on.
+        assert_eq!(write_state_in(&format!(r#"{{"repos":[],"base_updated_at":{v1},"source":"replay"}}"#), &dir).unwrap_err().0, 409);
+        // Corrupt primary (incl. non-object JSON): writes are refused so a
+        // stale tab cannot overwrite it; the GET path quarantines it, restores
+        // the backup as primary, and reports it.
         std::fs::write(dir.join("state.json"), "[1,2,3]").unwrap();
+        assert_eq!(write_state_in(&format!(r#"{{"repos":[],"base_updated_at":{v2},"source":"overwrite"}}"#), &dir).unwrap_err().0, 409);
+        assert_eq!(std::fs::read_to_string(dir.join("state.json")).unwrap(), "[1,2,3]");
         let recovered = read_state_in(&dir);
         assert_eq!(recovered["recovered"], true);
-        assert_eq!(recovered["updated_at"], 200);
-        // Quarantined under a unique name, primary gone.
-        assert!(!dir.join("state.json").exists());
+        assert_eq!(recovered["updated_at"], v1);
+        assert_eq!(recovered["source"], "first");
+        // Quarantined under a unique name, backup restored as the primary.
         assert!(std::fs::read_dir(&dir).unwrap().flatten()
             .any(|e| e.file_name().to_string_lossy().starts_with("state.json.corrupt-")));
+        let restored = parse_state_object(&std::fs::read_to_string(dir.join("state.json")).unwrap()).unwrap();
+        assert_eq!(restored["source"], "first");
+        assert_eq!(restored["updated_at"], v1);
         // load_state (CLI/MCP) also falls back to .bak.
         std::fs::write(dir.join("state.json"), "not json").unwrap();
-        assert_eq!(load_state_in(&dir)["updated_at"], 200);
-        // Corrupt with no good backup: empty shape, not a panic.
+        assert_eq!(load_state_in(&dir)["updated_at"], v1);
+        // Corrupt with no good backup: writes are still refused, and
+        // load_state gives an empty shape, not a panic.
         std::fs::remove_file(dir.join("state.json.bak")).unwrap();
+        assert_eq!(write_state_in(r#"{"repos":[],"base_updated_at":0,"source":"overwrite"}"#, &dir).unwrap_err().0, 409);
         let empty = load_state_in(&dir);
         assert_eq!(empty["repos"], json!([]));
         let _ = std::fs::remove_dir_all(&dir);
@@ -3081,33 +3126,59 @@ mod tests {
     #[test]
     fn state_base_version_guard() {
         let dir = temp_dir("base");
-        // No state yet: any base is accepted and the base field is not stored.
-        write_state_in(r#"{"repos":[],"updated_at":200,"base_updated_at":0,"source":"first"}"#, &dir).unwrap();
+        // No state yet: the first write is accepted, the server assigns the
+        // version (a client-sent updated_at is ignored), and the base field
+        // is never stored.
+        let out = write_state_in(r#"{"repos":[],"base_updated_at":0,"updated_at":5,"source":"first"}"#, &dir).unwrap();
+        let v1 = out["updated_at"].as_u64().unwrap();
+        assert!(v1 > 5);
         let stored = read_state_in(&dir);
         assert_eq!(stored["source"], "first");
+        assert_eq!(stored["updated_at"], v1);
         assert!(stored.get("base_updated_at").is_none());
-        // A copy based on another version cannot overwrite, even with a newer updated_at.
-        assert_eq!(write_state_in(r#"{"repos":[],"updated_at":300,"base_updated_at":100}"#, &dir).unwrap_err().0, 409);
-        assert_eq!(write_state_in(r#"{"repos":[],"updated_at":300,"base_updated_at":"200"}"#, &dir).unwrap_err().0, 409);
-        assert_eq!(write_state_in(r#"{"repos":[],"updated_at":300,"base_updated_at":0}"#, &dir).unwrap_err().0, 409);
-        assert_eq!(write_state_in(r#"{"repos":[],"updated_at":300}"#, &dir).unwrap_err().0, 409);
-        assert_eq!(read_state_in(&dir)["updated_at"], 200);
-        // Matching base writes normally; the response reports the stored version.
-        let out = write_state_in(r#"{"repos":[],"updated_at":300,"base_updated_at":200,"source":"second"}"#, &dir).unwrap();
+        // A copy based on another version cannot overwrite.
+        assert_eq!(write_state_in(r#"{"repos":[],"base_updated_at":100}"#, &dir).unwrap_err().0, 409);
+        assert_eq!(write_state_in(&format!(r#"{{"repos":[],"base_updated_at":"{v1}"}}"#), &dir).unwrap_err().0, 409);
+        assert_eq!(write_state_in(r#"{"repos":[],"base_updated_at":0}"#, &dir).unwrap_err().0, 409);
+        assert_eq!(write_state_in(r#"{"repos":[]}"#, &dir).unwrap_err().0, 409);
+        assert_eq!(read_state_in(&dir)["updated_at"], v1);
+        // Matching base writes normally and bumps the version.
+        let out = write_state_in(&format!(r#"{{"repos":[],"base_updated_at":{v1},"source":"second"}}"#), &dir).unwrap();
+        let v2 = out["updated_at"].as_u64().unwrap();
+        assert!(v2 > v1);
         let stored = read_state_in(&dir);
         assert_eq!(stored["source"], "second");
-        assert_eq!(stored["updated_at"], 300);
-        assert_eq!(out["updated_at"], 300);
-        // A far-future client timestamp is clamped, the response reports the
-        // clamped version, and the next write based on it is accepted.
-        let out = write_state_in(r#"{"repos":[],"updated_at":9999999999999,"base_updated_at":300}"#, &dir).unwrap();
-        let clamped = read_state_in(&dir)["updated_at"].as_u64().unwrap();
-        assert!(clamped < 9_999_999_999_999);
-        assert_eq!(out["updated_at"], clamped);
-        let body = format!(r#"{{"repos":[],"updated_at":{},"base_updated_at":{clamped},"source":"skewed"}}"#, clamped + 1);
-        let out = write_state_in(&body, &dir).unwrap();
-        assert_eq!(out["updated_at"], clamped + 1);
-        assert_eq!(read_state_in(&dir)["source"], "skewed");
+        assert_eq!(stored["updated_at"], v2);
+        // Reusing the old base is rejected: the version moved on.
+        assert_eq!(write_state_in(&format!(r#"{{"repos":[],"base_updated_at":{v1},"source":"replay"}}"#), &dir).unwrap_err().0, 409);
+        // A stored version far in the future (state moved from a machine with
+        // a fast clock) does not lock out a matching-base write, and the
+        // version still moves forward.
+        std::fs::write(dir.join("state.json"), r#"{"repos":[],"source":"future","updated_at":4102444800000}"#).unwrap();
+        let out = write_state_in(r#"{"repos":[],"base_updated_at":4102444800000,"source":"after-future"}"#, &dir).unwrap();
+        assert_eq!(out["updated_at"], 4102444800001u64);
+        assert_eq!(read_state_in(&dir)["source"], "after-future");
+        // A legacy state without a numeric version counts as version 0 for
+        // both the GET response and the write guard.
+        std::fs::write(dir.join("state.json"), r#"{"repos":[],"source":"legacy"}"#).unwrap();
+        assert_eq!(write_state_in(r#"{"repos":[],"source":"no-base"}"#, &dir).unwrap_err().0, 409);
+        let out = write_state_in(r#"{"repos":[],"base_updated_at":0,"source":"upgraded"}"#, &dir).unwrap();
+        let v3 = out["updated_at"].as_u64().unwrap();
+        let stored = read_state_in(&dir);
+        assert_eq!(stored["source"], "upgraded");
+        assert_eq!(stored["updated_at"], v3);
+        // A non-integer stored version also counts as 0 for writes.
+        std::fs::write(dir.join("state.json"), r#"{"repos":[],"source":"odd","updated_at":5.5}"#).unwrap();
+        assert_eq!(write_state_in(r#"{"repos":[],"source":"no-base"}"#, &dir).unwrap_err().0, 409);
+        let out = write_state_in(r#"{"repos":[],"base_updated_at":0,"source":"odd-upgraded"}"#, &dir).unwrap();
+        assert_eq!(read_state_in(&dir)["source"], "odd-upgraded");
+        assert_eq!(read_state_in(&dir)["updated_at"], out["updated_at"]);
+        // Only JS-safe integer versions are trusted; anything else is 0.
+        assert_eq!(state_version(&json!({"updated_at": 5})), Some(5));
+        assert_eq!(state_version(&json!({"updated_at": "5"})), None);
+        assert_eq!(state_version(&json!({"updated_at": 300.0})), None);
+        assert_eq!(state_version(&json!({"updated_at": 1u64 << 60})), None);
+        assert_eq!(state_version(&json!({})), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
