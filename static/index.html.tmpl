@@ -894,6 +894,8 @@ const SAMPLE = ["ollama/ollama","openai/whisper","dolphin-emu/dolphin","RPCS3/rp
   "postgres/postgres","localsend/localsend","ventoy/Ventoy","KDE/kdeconnect-kde"];
 
 let repos = [], source = "", activeCat = "", activeCollection = null, lastFilterKey = null, shownRepos = [];
+const DEFAULT_RENDER_CAP = 120;
+function resetRenderCap(){ window._renderCap = DEFAULT_RENDER_CAP; }
 function readJSON(key, fallback){
   try{
     const v = JSON.parse(localStorage.getItem(key) || "null");
@@ -908,7 +910,7 @@ const SYNC_KEYS = new Set(["starbox.repos","starbox.source","starbox.overrides",
   "starbox.personal","starbox.username","starbox.list","starbox.customCats","starbox.inbox","starbox.collections",
   "starbox.lastLoad","starbox.sourceKind"]);
 let sourceKind = localStorage.getItem("starbox.sourceKind") || "";
-let syncTimer = null, adoptingServerState = false;
+let syncTimer = null, adoptingServerState = false, cacheWritesOk = true;
 // Search text and collection counts depend on the catalog and the personal
 // layer; any save of those keys drops both caches.
 const DATA_KEYS = new Set(["starbox.repos","starbox.overrides","starbox.personal","starbox.customCats"]);
@@ -918,6 +920,7 @@ function store(key, value){
   try{ localStorage.setItem(key, value); }
   catch(e){ ok = false; }
   if(DATA_KEYS.has(key)){ hayCache = new WeakMap(); countCache = new Map(); }
+  if(!ok && SYNC_KEYS.has(key)) cacheWritesOk = false;
   if(SYNC_KEYS.has(key) && !adoptingServerState){ markDirty(); scheduleSync(); }
   if(!ok && key !== "starbox.repos")
     toast("Browser storage is full — saving to ~/.starbox instead.");
@@ -938,6 +941,7 @@ function storeView(key, value){
 // save cannot lend its version to another tab's older copy.
 let dirtyFlag = (() => { try{ return localStorage.getItem("starbox.dirty") === "1"; }catch(e){ return false; } })();
 let syncBase = (() => { try{ return Number(localStorage.getItem("starbox.updated_at") || 0) || 0; }catch(e){ return 0; } })();
+let cacheAt = (() => { try{ return Number(localStorage.getItem("starbox.cacheAt") || 0) || 0; }catch(e){ return 0; } })();
 let syncBusy = false, adoptSeq = 0, adoptApplied = 0;
 function isDirty(){ return dirtyFlag; }
 function markDirty(){ dirtyFlag = true; try{ localStorage.setItem("starbox.dirty", "1"); }catch(e){} }
@@ -964,7 +968,22 @@ async function syncState(){
       try{ const out = await res.json(); if(out && Number.isSafeInteger(out.updated_at) && out.updated_at > 0) savedAt = out.updated_at; }catch(e){}
       if(!savedAt){ adoptServerState(); return; }
       syncBase = savedAt;
-      try{ localStorage.setItem("starbox.updated_at", String(savedAt)); }catch(e){}
+      if(cacheWritesOk){
+        cacheAt = savedAt;
+        try{
+          localStorage.setItem("starbox.updated_at", String(savedAt));
+          localStorage.setItem("starbox.cacheAt", String(savedAt));
+        }catch(e){
+          cacheAt = 0;
+          try{ localStorage.removeItem("starbox.cacheAt"); }catch(_){}
+          try{ localStorage.removeItem("starbox.updated_at"); }catch(_){}
+        }
+      }else{
+        // A local cache write failed; make the next startup adopt clean state.
+        cacheAt = 0;
+        try{ localStorage.removeItem("starbox.updated_at"); }catch(e){}
+        try{ localStorage.removeItem("starbox.cacheAt"); }catch(e){}
+      }
       if(!syncTimer) clearDirty();
       $("syncNote").textContent = "Catalog and notes saved to ~/.starbox.";
     }else if(res.status === 401){
@@ -998,6 +1017,14 @@ async function adoptServerState(){
   // Only unsaved browser edits that sit on the exact version now on disk may
   // go up. In every other case the file is the newer copy: adopt it.
   if(serverAt > 0 && isDirty() && syncBase === serverAt){ scheduleSync(); return; }
+  // Same version on disk and in this clean tab, with a complete browser cache:
+  // adopted state is already in memory, so skip rewriting and redrawing.
+  if(serverAt > 0 && !isDirty() && syncBase === serverAt && cacheAt === serverAt &&
+     (repos.length || !Array.isArray(data.repos) || !data.repos.length)){
+    adoptApplied = seq;
+    $("syncNote").textContent = "Catalog and notes loaded from ~/.starbox.";
+    return;
+  }
   adoptApplied = seq;
   clearTimeout(syncTimer); syncTimer = null;
   adoptingServerState = true;
@@ -1030,44 +1057,70 @@ async function adoptServerState(){
   }
   if(Array.isArray(data.customCats))
     customCats = data.customCats.filter(c => typeof c === "string" && c && !CATEGORIES.includes(c));
-  if(data.username && document.activeElement !== $("username")) $("username").value = data.username;
-  if(data.list && document.activeElement !== $("repoList")) $("repoList").value = data.list;
-  store("starbox.repos", JSON.stringify(repos));
-  store("starbox.source", source);
-  store("starbox.overrides", JSON.stringify(overrides));
-  store("starbox.personal", JSON.stringify(personal));
-  store("starbox.customCats", JSON.stringify(customCats));
+  cacheWritesOk = true;
+  let cacheSaved = true;
+  if(data.username){
+    if(document.activeElement !== $("username")) $("username").value = data.username;
+    if(!store("starbox.username", data.username)) cacheSaved = false;
+  }
+  if(data.list){
+    if(document.activeElement !== $("repoList")) $("repoList").value = data.list;
+    if(!store("starbox.list", data.list)) cacheSaved = false;
+  }
+  if(!store("starbox.repos", JSON.stringify(repos))) cacheSaved = false;
+  if(!store("starbox.source", source)) cacheSaved = false;
+  if(!store("starbox.overrides", JSON.stringify(overrides))) cacheSaved = false;
+  if(!store("starbox.personal", JSON.stringify(personal))) cacheSaved = false;
+  if(!store("starbox.customCats", JSON.stringify(customCats))) cacheSaved = false;
   if(data.inbox && typeof data.inbox === "object"){
     inbox = {entries: Array.isArray(data.inbox.entries) ? data.inbox.entries : [],
              lastRelease: plainObj(data.inbox.lastRelease)};
-    store("starbox.inbox", JSON.stringify(inbox));
+    if(!store("starbox.inbox", JSON.stringify(inbox))) cacheSaved = false;
   }
   if(Array.isArray(data.collections)){
     collections = data.collections.filter(c => c && typeof c.name === "string" && typeof c.query === "string");
-    store("starbox.collections", JSON.stringify(collections));
+    if(!store("starbox.collections", JSON.stringify(collections))) cacheSaved = false;
   }
-  if(data.lastLoad) store("starbox.lastLoad", String(data.lastLoad));
-  if(data.sourceKind){ sourceKind = data.sourceKind; store("starbox.sourceKind", sourceKind); }
+  if(data.lastLoad && !store("starbox.lastLoad", String(data.lastLoad))) cacheSaved = false;
+  if(data.sourceKind){
+    sourceKind = data.sourceKind;
+    if(!store("starbox.sourceKind", sourceKind)) cacheSaved = false;
+  }
   migrated = migrateKeys();
+  cacheSaved = cacheSaved && cacheWritesOk;
   syncBase = serverAt;
-  try{ localStorage.setItem("starbox.updated_at", String(serverAt)); }catch(e){}
+  cacheWritesOk = cacheSaved;
+  cacheAt = cacheSaved ? serverAt : 0;
+  try{
+    if(cacheSaved){
+      localStorage.setItem("starbox.updated_at", String(serverAt));
+      localStorage.setItem("starbox.cacheAt", String(serverAt));
+    }else{
+      localStorage.removeItem("starbox.updated_at");
+      localStorage.removeItem("starbox.cacheAt");
+    }
+  }catch(e){
+    cacheAt = 0;
+    try{ localStorage.removeItem("starbox.updated_at"); }catch(_){}
+    try{ localStorage.removeItem("starbox.cacheAt"); }catch(_){}
+  }
   clearDirty();
   }finally{ adoptingServerState = false; }
   // A key migration of adopted server data is a real edit: save it back.
   if(migrated){ markDirty(); scheduleSync(); }
   $("syncNote").textContent = "Catalog and notes loaded from ~/.starbox.";
-  render(); renderCollections(); renderChangesBadge();
+  render(); renderChangesBadge();
 }
 let overrides = plainObj(readJSON("starbox.overrides", {}));
-let customCats = (Array.isArray(readJSON("starbox.customCats", []))
-  ? readJSON("starbox.customCats", []) : [])
+const storedCats = readJSON("starbox.customCats", []);
+let customCats = (Array.isArray(storedCats) ? storedCats : [])
   .filter(c => typeof c === "string" && c && !CATEGORIES.includes(c));
 const allCats = () => [...CATEGORIES.slice(0, -1), ...customCats, "Other"];
 let personal = plainObj(readJSON("starbox.personal", {}));
 let inbox = (() => { const v = readJSON("starbox.inbox", {});
   return {entries: Array.isArray(v.entries) ? v.entries : [], lastRelease: plainObj(v.lastRelease)}; })();
-let collections = (Array.isArray(readJSON("starbox.collections", []))
-  ? readJSON("starbox.collections", []) : [])
+const storedCollections = readJSON("starbox.collections", []);
+let collections = (Array.isArray(storedCollections) ? storedCollections : [])
   .filter(c => c && typeof c.name === "string" && typeof c.query === "string");
 const safeUrl = u => /^https?:\/\//i.test(u || "") ? u : "";
 function normalizeRepo(r){
@@ -1289,6 +1342,7 @@ function resetFilters(){
   activeCat = ""; activeCollection = null;
   $("search").value = ""; $("langFilter").value = "";
   $("healthFilter").value = ""; $("statusFilter").value = "";
+  resetRenderCap();
 }
 async function load(url, opts, commit){
   if(loadInFlight){ toast("Already loading — wait for that to finish."); return; }
@@ -1377,33 +1431,57 @@ function setView(v){
   $("viewList").classList.toggle("on", v === "list");
   $("viewGrid").setAttribute("aria-pressed", v === "grid");
   $("viewList").setAttribute("aria-pressed", v === "list");
+  resetRenderCap();
   render();
 }
+let rediscoverHtml = null;
 function renderRediscover(){
   const box = $("rediscover");
   const unfiltered = !activeCat && !$("search").value.trim() &&
     !$("langFilter").value && !$("healthFilter").value && !$("statusFilter").value;
-  if(!unfiltered || repos.length < 8){ box.innerHTML = ""; return; }
-  const now = Date.now(), picks = [], used = new Set();
-  const pick = (why, list) => {
-    const r = list.find(x => !used.has(x.full_name));
-    if(r){ used.add(r.full_name); picks.push([why, r]); }
+  if(!unfiltered || repos.length < 8){
+    if(rediscoverHtml !== ""){ box.innerHTML = ""; rediscoverHtml = ""; }
+    return;
+  }
+  // One pass keeps the best few candidates per rule, then picks in rule order.
+  // Four candidates per rule cover the at most three earlier picks.
+  const now = Date.now(), buckets = [[], [], [], []];
+  const LIMIT = 4;
+  const keep = (i, r) => {
+    const b = buckets[i];
+    const dup = b.findIndex(x => x.full_name === r.full_name);
+    if(dup >= 0){
+      if(b[dup].stars >= r.stars) return;
+      b.splice(dup, 1);
+    }
+    if(b.length === LIMIT && r.stars <= b[LIMIT - 1].stars) return;
+    let pos = b.length;
+    while(pos > 0 && b[pos - 1].stars < r.stars) pos--;
+    b.splice(pos, 0, r);
+    if(b.length > LIMIT) b.pop();
   };
-  pick("Want to Try, untouched",
-    repos.filter(r => persOf(r).status === "want" && !persOf(r).lastViewedAt)
-      .sort((a,b) => b.stars - a.stars));
-  pick("Starred about a year ago",
-    repos.filter(r => r.starred_at && Math.abs(now - Date.parse(r.starred_at) - 365*864e5) < 45*864e5)
-      .sort((a,b) => b.stars - a.stars));
-  pick("Forgotten Gem",
-    repos.filter(r => !persOf(r).status && !persOf(r).lastViewedAt && healthOf(r) === "active")
-      .sort((a,b) => b.stars - a.stars));
-  pick("Recently revived",
-    repos.filter(r => r.pushed_at && now - Date.parse(r.pushed_at) < 30*864e5 &&
-      r.starred_at && now - Date.parse(r.starred_at) > 365*864e5)
-      .sort((a,b) => b.stars - a.stars));
-  if(!picks.length){ box.innerHTML = ""; return; }
-  box.innerHTML = '<div class="rediscover"><h3>Worth Another Look</h3><div class="strip">' +
+  for(const r of repos){
+    const pers = persOf(r);
+    const unviewed = !pers.lastViewedAt;
+    if(pers.status === "want" && unviewed) keep(0, r);
+    const starredTs = r.starred_at ? Date.parse(r.starred_at) : NaN;
+    if(r.starred_at && Math.abs(now - starredTs - 365*864e5) < 45*864e5) keep(1, r);
+    if(!pers.status && unviewed && healthOf(r) === "active") keep(2, r);
+    if(r.pushed_at && now - Date.parse(r.pushed_at) < 30*864e5 &&
+       Number.isFinite(starredTs) && now - starredTs > 365*864e5) keep(3, r);
+  }
+  const picks = [], used = new Set();
+  const whys = ["Want to Try, untouched", "Starred about a year ago",
+    "Forgotten Gem", "Recently revived"];
+  for(let i = 0; i < whys.length; i++){
+    const r = buckets[i].find(x => !used.has(x.full_name));
+    if(r){ used.add(r.full_name); picks.push([whys[i], r]); }
+  }
+  if(!picks.length){
+    if(rediscoverHtml !== ""){ box.innerHTML = ""; rediscoverHtml = ""; }
+    return;
+  }
+  const html = '<div class="rediscover"><h3>Worth Another Look</h3><div class="strip">' +
     picks.map(([why, r]) =>
       '<button class="mini" data-open="' + esc(r.full_name) +
       '" data-focus-key="rediscover:' + esc(r.full_name) + '">' +
@@ -1411,6 +1489,9 @@ function renderRediscover(){
       ' <span class="cat-name">· ' + esc(catOf(r)) + "</span></div>" +
       '<div class="desc2">' + esc(r.description || "") + "</div></button>").join("") +
     "</div></div>";
+  if(html === rediscoverHtml) return;
+  rediscoverHtml = html;
+  box.innerHTML = html;
   box.querySelectorAll("[data-open]").forEach(b => b.onclick = e => {
     if(selecting) togglePick(b.dataset.open, e.shiftKey);
     else openDrawer(b.dataset.open);
@@ -1422,7 +1503,7 @@ function appendSearch(term){
   const cur = $("search").value.trim();
   if(!cur.split(/\s+/).includes(term))
     $("search").value = cur ? cur + " " + term : term;
-  window._renderCap = 120;
+  resetRenderCap();
   render();
 }
 // Each region of the page redraws only when its own inputs change.
@@ -1430,7 +1511,7 @@ let sidebarSig = "", sidebarCats = [], langSig = null, colsSig = "";
 function renderSidebar(){
   const counts = {};
   customCats.forEach(c => counts[c] = counts[c] || 0);
-  repos.forEach(r => counts[catOf(r)] = (counts[catOf(r)] || 0) + 1);
+  repos.forEach(r => { const c = catOf(r); counts[c] = (counts[c] || 0) + 1; });
   const cats = allCats().filter(c => counts[c] || customCats.includes(c));
   const sig = repos.length + "\u0001" + cats.map(c => c + "\u0002" + (counts[c] || 0)).join("\u0003");
   if(sig !== sidebarSig){
@@ -1479,7 +1560,7 @@ function renderStats(shownCount){
 }
 // Show More adds only the next batch to the existing grid.
 function showMore(){
-  const cap = window._renderCap || 120;
+  const cap = window._renderCap || DEFAULT_RENDER_CAP;
   const grid = $("results").querySelector(".grid");
   if(!grid) return render();
   const next = Math.min(cap + 240, shownRepos.length);
@@ -1545,7 +1626,7 @@ function refreshCards(list, kind){
   if(list.length > 24 || queryUsesFields(kind) ||
      (kind.includes("cat") && activeCat) ||
      (kind.includes("status") && $("statusFilter").value)){
-    render(); return;
+    resetRenderCap(); render(); return;
   }
   for(const r of list) updateCardDom(r);
   if(kind.includes("cat")) renderSidebar();
@@ -1599,13 +1680,14 @@ $("cats").addEventListener("click", e => {
     if(activeCat === name) activeCat = "";
     store("starbox.customCats", JSON.stringify(customCats));
     store("starbox.overrides", JSON.stringify(overrides));
+    resetRenderCap();
     render(); toast('Category "' + name + '" deleted; its projects reverted to auto.', true);
     return;
   }
   const b = e.target.closest(".cat");
   if(!b) return;
   activeCat = b.dataset.cat; activeCollection = null;
-  window._renderCap = 120; render();
+  resetRenderCap(); render();
 });
 $("results").addEventListener("click", e => {
   const topic = e.target.closest(".topic");
@@ -1667,13 +1749,14 @@ function render(){
 
   const healthSel = $("healthFilter").value, statusSel = $("statusFilter").value;
   const query = $("search").value;
+  const queryTerms = compileQuery(query);
   let shown = repos.filter(r => {
     const pers = persOf(r);
     return (!activeCat || catOf(r) === activeCat) &&
     (!langSel.value || r.language === langSel.value) &&
     (!healthSel || healthOf(r) === healthSel) &&
     (!statusSel || (statusSel === "none" ? !pers.status : pers.status === statusSel)) &&
-    matchesQuery(r, query);
+    (!queryTerms.length || matchesTerms(r, queryTerms, pers));
   });
   const sort = $("sort").value;
   // A new search, filter or sort shows a new result list from the top. A
@@ -1682,6 +1765,7 @@ function render(){
   const filterKey = [activeCat, activeCollection || "", query, langSel.value, healthSel, statusSel, sort].join("\u0001");
   if(filterKey !== lastFilterKey){
     lastFilterKey = filterKey;
+    resetRenderCap();
     if($("scroll")) $("scroll").scrollTop = 0;
   }
   shown.sort((a,b) =>
@@ -1692,8 +1776,10 @@ function render(){
 
   if(typeof renderCollections === "function") renderCollections();
   if(typeof renderBulkbar === "function"){
-    const names = new Set(repos.map(r => r.full_name));
-    for(const n of [...selected]) if(!names.has(n)) selected.delete(n);
+    if(selected.size){
+      const names = new Set(repos.map(r => r.full_name));
+      for(const n of [...selected]) if(!names.has(n)) selected.delete(n);
+    }
     renderBulkbar();
   }
   renderStats(shown.length);
@@ -1762,7 +1848,7 @@ function render(){
     wireLoadError(); restoreFocus();
     return;
   }
-  const cap = window._renderCap || 120;
+  const cap = window._renderCap || DEFAULT_RENDER_CAP;
   shownRepos = shown;
   $("results").innerHTML = errorBanner +
     '<div class="grid' + (viewMode === "list" ? " list" : "") + '">' +
@@ -2090,14 +2176,16 @@ $("tokenClear").onclick = () => {
 };
 let searchTimer = null;
 $("search").addEventListener("input", () => {
-  window._renderCap = 120;
+  resetRenderCap();
   if(activeCollection && $("search").value !== activeCollection)
     activeCollection = null;
   clearTimeout(searchTimer); searchTimer = setTimeout(render, 100);
 });
-$("sort").addEventListener("input", render);
+$("sort").addEventListener("input", () => { resetRenderCap(); render(); });
 ["langFilter","healthFilter","statusFilter"].forEach(id =>
-  $(id).addEventListener("input", () => { activeCollection = null; render(); }));
+  $(id).addEventListener("input", () => {
+    resetRenderCap(); activeCollection = null; render();
+  }));
 $("overlay").onclick = closeDrawer;
 document.addEventListener("keydown", e => {
   if(e.key !== "Escape") return;
@@ -2221,7 +2309,7 @@ function addCategory(){
   customCats.push(name);
   store("starbox.customCats", JSON.stringify(customCats));
   $("newCatName").value = ""; $("newCatRow").hidden = true;
-  activeCat = ""; render();
+  activeCat = ""; resetRenderCap(); render();
   toast('Category "' + name + '" created — assign projects with the dropdown on each card.', true);
 }
 $("newCatAdd").onclick = addCategory;
@@ -2414,7 +2502,7 @@ function restoreUnstarred(removed, snapshot){
   }
   if(restoredNotes) store("starbox.personal", JSON.stringify(personal));
   if(back.length) store("starbox.repos", JSON.stringify(repos));
-  if(back.length || restoredNotes) render();
+  if(back.length || restoredNotes){ resetRenderCap(); render(); }
   return back.length;
 }
 async function undoUnstar(removed, snapshot, label = "Undo"){
@@ -2489,7 +2577,7 @@ function finishUnstar(done, failures, confirmed, errorNote){
       (failures.length ? " " + failures.length + " failed: " +
         failures.slice(0,2).map(e => e.input + " — " + e.error).join(" · ") : "");
   toast(text, !errorNote && failures.length === 0, action);
-  render();
+  resetRenderCap(); render();
 }
 async function unstarRepos(list){
   if(!list.length) return;
@@ -2672,7 +2760,7 @@ $("collections").addEventListener("click", e => {
   resetFilters();
   $("search").value = query;
   activeCollection = query;
-  window._renderCap = 120; render();
+  resetRenderCap(); render();
 });
 function queryTokens(query){
   const out = []; let cur = "", inQuotes = false;
@@ -2684,72 +2772,100 @@ function queryTokens(query){
   if(cur) out.push(cur);
   return out;
 }
-function matchesQuery(r, query){
-  const tokens = queryTokens(query.trim().toLowerCase());
-  const pers = persOf(r);
-  return tokens.every(raw => {
+function compileQuery(query){
+  return queryTokens(query.trim().toLowerCase()).map(raw => {
     const neg = raw.startsWith("-") && raw.length > 1;
     const t = neg ? raw.slice(1) : raw;
-    const hit = matchToken(r, pers, t);
-    return neg ? !hit : hit;
-  });
-}
-function matchToken(r, pers, t){
+    const term = {neg};
     if(t.startsWith('"')){
       const phrase = t.replace(/^"/, "").replace(/"$/, "");
-      return !!phrase && haystack(r).includes(phrase.replace(/[-_]/g, " "));
+      term.kind = "phrase";
+      term.nonEmpty = !!phrase;
+      term.text = phrase.replace(/[-_]/g, " ");
+      return term;
     }
     const m = t.match(/^(lang|cat|topic|status|tag|health|stars|is|has|no|owner|license|updated|starred):(.+)$/);
-    if(!m) return haystack(r).includes(t.replace(/[-_]/g, " "));
-    const v = m[2];
-    switch(m[1]){
-      case "lang": return r.language.toLowerCase() === v;
-      case "cat": {
-        const words = catOf(r).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-        const q = v.split(/[-_]+/).filter(Boolean);
-        return q.length > 0 && words.some((_, i) =>
-          q.every((qw, j) => (words[i + j] || "").startsWith(qw)));
-      }
-      case "topic": return r.topics.some(x => x.toLowerCase() === v);
-      case "status": return pers.status === v;
-      case "tag": return (pers.tags || []).some(x => x.toLowerCase() === v);
-      case "health": return healthOf(r) === v;
-      case "stars": {
-        const sm = v.match(/^([<>]=?)?(\d+)$/); if(!sm) return false;
-        const n = Number(sm[2]);
-        return sm[1] === ">" ? r.stars > n : sm[1] === "<" ? r.stars < n :
-          sm[1] === ">=" ? r.stars >= n : sm[1] === "<=" ? r.stars <= n : r.stars === n;
-      }
-      case "updated": case "starred": {
-        const dm = v.match(/^([<>]=?)?(\d+)d?$/); if(!dm) return false;
-        const when = Date.parse(m[1] === "updated" ? r.pushed_at : r.starred_at);
-        if(!Number.isFinite(when)) return false;
-        const age = (Date.now() - when) / 864e5, n = Number(dm[2]);
-        return dm[1] === ">" ? age > n : dm[1] === ">=" ? age >= n :
-          dm[1] === "<=" ? age <= n : age < n;
-      }
-      case "owner": return r.owner.toLowerCase() === v;
-      case "license": return (r.license || "").toLowerCase() === v;
-      case "is": return v === "archived" ? r.archived : v === "fork" ? r.fork :
-        v === "self-hosted" || v === "selfhosted" ? isSelfHosted(r) :
-        v === "uncertain" ? (!!r.near_category && catOf(r) === r.category) : false;
-      case "has": case "no": {
-        const has = v === "note" ? !!pers.note :
-          v === "status" ? !!pers.status :
-          v === "tag" ? (pers.tags || []).length > 0 :
-          v === "license" ? !!r.license :
-          v === "homepage" ? !!r.homepage : null;
-        return has === null ? false : m[1] === "has" ? has : !has;
-      }
-      default: return false;
+    if(!m){
+      term.kind = "text";
+      term.text = t.replace(/[-_]/g, " ");
+      return term;
     }
+    term.kind = "op";
+    term.op = m[1];
+    term.v = m[2];
+    if(term.op === "stars"){
+      const sm = term.v.match(/^([<>]=?)?(\d+)$/);
+      if(sm){ term.compare = sm[1] || "="; term.num = Number(sm[2]); }
+      else term.invalid = true;
+    } else if(term.op === "updated" || term.op === "starred"){
+      const dm = term.v.match(/^([<>]=?)?(\d+)d?$/);
+      if(dm){ term.compare = dm[1] || "<"; term.num = Number(dm[2]); }
+      else term.invalid = true;
+    } else if(term.op === "cat"){
+      term.catQuery = term.v.split(/[-_]+/).filter(Boolean);
+    }
+    return term;
+  });
+}
+function matchesQuery(r, query){ return matchesTerms(r, compileQuery(query)); }
+function matchesTerms(r, terms, pers){
+  pers = pers || persOf(r);
+  return terms.every(term => {
+    const hit = matchTerm(r, pers, term);
+    return term.neg ? !hit : hit;
+  });
+}
+function matchTerm(r, pers, term){
+  if(term.kind === "phrase" || term.kind === "text")
+    return (term.kind === "text" || term.nonEmpty) && !!term.text && haystack(r).includes(term.text);
+  if(term.invalid) return false;
+  switch(term.op){
+    case "lang": return r.language.toLowerCase() === term.v;
+    case "cat": {
+      if(!term.catQuery.length) return false;
+      const words = catOf(r).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+      return words.some((_, i) =>
+        term.catQuery.every((qw, j) => (words[i + j] || "").startsWith(qw)));
+    }
+    case "topic": return r.topics.some(x => x.toLowerCase() === term.v);
+    case "status": return pers.status === term.v;
+    case "tag": return (pers.tags || []).some(x => x.toLowerCase() === term.v);
+    case "health": return healthOf(r) === term.v;
+    case "stars": {
+      const n = term.num;
+      return term.compare === ">" ? r.stars > n : term.compare === "<" ? r.stars < n :
+        term.compare === ">=" ? r.stars >= n : term.compare === "<=" ? r.stars <= n : r.stars === n;
+    }
+    case "updated": case "starred": {
+      const when = Date.parse(term.op === "updated" ? r.pushed_at : r.starred_at);
+      if(!Number.isFinite(when)) return false;
+      const age = (Date.now() - when) / 864e5, n = term.num;
+      return term.compare === ">" ? age > n : term.compare === ">=" ? age >= n :
+        term.compare === "<=" ? age <= n : age < n;
+    }
+    case "owner": return r.owner.toLowerCase() === term.v;
+    case "license": return (r.license || "").toLowerCase() === term.v;
+    case "is": return term.v === "archived" ? r.archived : term.v === "fork" ? r.fork :
+      term.v === "self-hosted" || term.v === "selfhosted" ? isSelfHosted(r) :
+      term.v === "uncertain" ? (!!r.near_category && catOf(r) === r.category) : false;
+    case "has": case "no": {
+      const has = term.v === "note" ? !!pers.note :
+        term.v === "status" ? !!pers.status :
+        term.v === "tag" ? (pers.tags || []).length > 0 :
+        term.v === "license" ? !!r.license :
+        term.v === "homepage" ? !!r.homepage : null;
+      return has === null ? false : term.op === "has" ? has : !has;
+    }
+    default: return false;
+  }
 }
 function countMatches(query){
   const day = Math.floor(Date.now() / 864e5);
   if(day !== countDay){ countDay = day; countCache = new Map(); }
   let n = countCache.get(query);
   if(n === undefined){
-    n = repos.filter(r => matchesQuery(r, query)).length;
+    const terms = compileQuery(query);
+    n = terms.length ? repos.filter(r => matchesTerms(r, terms)).length : repos.length;
     countCache.set(query, n);
   }
   return n;
@@ -2903,7 +3019,7 @@ function insertSearchExample(term){
   $("search").value = parts.join(" ");
   if(activeCollection && $("search").value !== activeCollection)
     activeCollection = null;
-  window._renderCap = 120;
+  resetRenderCap();
   render();
 }
 function openHelp(){
@@ -3602,6 +3718,7 @@ async function quickAdd(ref){
     }
     store("starbox.repos", JSON.stringify(repos));
     loadError = null;
+    resetRenderCap();
     render();
     const visible = !!document.querySelector('.card[data-repo="' + CSS.escape(added[0].full_name) + '"]');
     toast((wasUpdate ? "Updated " : "Added ") + added[0].name + " in " + catOf(added[0]) + "." +
@@ -3630,11 +3747,12 @@ apiFetch("/api/oauth/status").then(r => r.json()).then(d => {
 // key migration) as an edit: adoptServerState() decides what reaches disk.
 adoptingServerState = true;
 try{
-  repos = (Array.isArray(readJSON("starbox.repos", [])) ? readJSON("starbox.repos", []) : [])
+  const storedRepos = readJSON("starbox.repos", []);
+  repos = (Array.isArray(storedRepos) ? storedRepos : [])
     .map(normalizeRepo).filter(Boolean);
   personal = normalizePersonal(personal);
   source = localStorage.getItem("starbox.source") || "";
-  migrateKeys();
+  if(migrateKeys()) markDirty();
 }finally{ adoptingServerState = false; }
 window.addEventListener("storage", e => {
   // Another tab edited: adopt its state instead of clobbering it.
