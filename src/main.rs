@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Response, Server, StatusCode};
 
@@ -24,10 +24,29 @@ const MAX_STARRED_PAGES: u32 = 40; // 100/page -> up to 4,000 starred repos
 const STARRED_PAGE_BATCH: u32 = 4; // pages per parallel burst; small batches keep GitHub limits happy
 const MAX_LIST_REPOS: usize = 500;
 const MAX_CACHE_ENTRIES: usize = 512;
+const MAX_CACHE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_ETAG_ENTRIES: usize = 2000;
+const MAX_ETAG_BYTES: usize = 32 * 1024 * 1024;
+const MAX_ETAG_FILE_BYTES: u64 = 48 * 1024 * 1024;
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+const REQUEST_BUDGET: Duration = Duration::from_secs(120);
+const DEADLINE_MSG: &str = "Stopped after 2 minutes — run it again to continue.";
 const MAX_HANDLERS: usize = 32;
 static ACTIVE_HANDLERS: AtomicUsize = AtomicUsize::new(0);
 
-type Cache = Arc<Mutex<HashMap<String, (Instant, Value)>>>;
+struct CacheEntry { at: Instant, used: Instant, value: Arc<Value>, size: usize }
+type Cache = Arc<Mutex<HashMap<String, CacheEntry>>>;
+
+/// Approximate serialized JSON size, used for cache byte budgets.
+fn json_size(v: &Value) -> usize {
+    match v {
+        Value::Null | Value::Bool(_) => 4,
+        Value::Number(n) => n.to_string().len(),
+        Value::String(s) => s.len() + 2,
+        Value::Array(a) => 2 + a.iter().map(|x| json_size(x) + 1).sum::<usize>(),
+        Value::Object(o) => 2 + o.iter().map(|(k, x)| k.len() + 4 + json_size(x)).sum::<usize>(),
+    }
+}
 
 #[derive(Serialize, Clone)]
 struct Repo {
@@ -424,7 +443,7 @@ fn token_check(token: Option<&str>) -> Result<Value, (u16, String)> {
     Ok(json!({"ok": true, "login": login, "can_lists": can_lists, "can_unstar": can_unstar}))
 }
 
-const USAGE: &str = "StarBox — your GitHub stars, organized.\n\nUSAGE:\n  starbox [--port 7878]        serve the UI\n  starbox search <query>       search your catalog (operators supported)\n  starbox list [--category X] [--status want] [--limit N]\n  starbox show <owner/repo>    project details + your notes\n  starbox categories|stats|changes\n  starbox mcp                  MCP server over stdio for coding agents\n\nENV:\n  PORT           port to listen on (default 7878)\n  STARBOX_DATA_DIR  where state.json lives (default ~/.starbox)\n  STARBOX_GITHUB_CLIENT_ID  OAuth app client id for Connect GitHub\n  GITHUB_TOKEN   optional token for higher GitHub API rate limits\n                 (or paste one in the UI — it stays in your browser)";
+const USAGE: &str = "StarBox — your GitHub stars, organized.\n\nUSAGE:\n  starbox [--port 7878]        serve the UI (open the launch link it prints)\n  starbox search <query>       search your catalog (operators supported)\n  starbox list [--category X] [--status want] [--limit N]\n  starbox show <owner/repo>    project details + your notes\n  starbox categories|stats|changes\n  starbox mcp                  MCP server over stdio for coding agents\n\nENV:\n  PORT           port to listen on (default 7878)\n  STARBOX_DATA_DIR  where state.json lives (default ~/.starbox)\n  STARBOX_GITHUB_CLIENT_ID  OAuth app client id for Connect GitHub\n  GITHUB_TOKEN   optional token for higher GitHub API rate limits\n                 (or paste one in the UI — it stays in your browser)";
 
 #[derive(Debug, PartialEq)]
 enum Command {
@@ -582,13 +601,89 @@ fn main() {
     }
 }
 
-/// Run the StarBox server on 127.0.0.1:`port` forever. Shared by the CLI
-/// binary and the desktop app (which serves the same UI in a native window).
-pub fn serve(port: u16) -> std::io::Result<()> {
+#[cfg(unix)]
+fn fill_random(buf: &mut [u8]) -> std::io::Result<()> {
+    let mut f = std::fs::File::open("/dev/urandom")?;
+    f.read_exact(buf)
+}
+
+#[cfg(windows)]
+#[link(name = "bcrypt")]
+extern "system" {
+    #[link_name = "BCryptGenRandom"]
+    fn bcrypt_gen_random(
+        h_algorithm: *mut std::ffi::c_void,
+        pb_buffer: *mut u8,
+        cb_buffer: u32,
+        dw_flags: u32,
+    ) -> i32;
+}
+
+#[cfg(windows)]
+fn fill_random(buf: &mut [u8]) -> std::io::Result<()> {
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+    let len = u32::try_from(buf.len()).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "random buffer too large")
+    })?;
+    let status = unsafe {
+        bcrypt_gen_random(
+            std::ptr::null_mut(),
+            buf.as_mut_ptr(),
+            len,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            format!("BCryptGenRandom failed ({status})"),
+        ))
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn fill_random(_buf: &mut [u8]) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "no secure random source on this platform",
+    ))
+}
+
+fn new_api_token() -> std::io::Result<String> {
+    let mut bytes = [0u8; 32];
+    fill_random(&mut bytes)?;
+    let mut token = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut token, "{b:02x}");
+    }
+    Ok(token)
+}
+
+fn api_token_matches(provided: Option<&str>, expected: &str) -> bool {
+    let Some(provided) = provided else { return false; };
+    let a = provided.as_bytes();
+    let b = expected.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Run the StarBox server on 127.0.0.1:`port` forever (`port` 0 lets the OS
+/// choose a free port). Reports the actual bound port and a fresh per-launch
+/// API token once the listener is bound, before accepting requests.
+pub fn serve_with_ready<F: FnOnce(u16, &str)>(port: u16, ready: F) -> std::io::Result<()> {
     let addr = format!("127.0.0.1:{port}");
     let server = Arc::new(Server::http(&addr).map_err(|e| {
         // tiny_http boxes the io error; recover its kind so AddrInUse is
-        // only claimed when the port really is taken (desktop app checks).
+        // only claimed when the port really is taken.
         let msg = e.to_string();
         let kind = if msg.contains("Address already in use") {
             std::io::ErrorKind::AddrInUse
@@ -599,11 +694,12 @@ pub fn serve(port: u16) -> std::io::Result<()> {
         };
         std::io::Error::new(kind, format!("could not listen on {addr}: {msg}"))
     })?);
+    let actual_port = server.server_addr().to_ip().map(|a| a.port()).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::Other, "could not determine listening port")
+    })?;
+    let api_token: Arc<str> = Arc::from(new_api_token()?);
     let cache: Cache = Arc::new(Mutex::new(HashMap::new()));
-
-    println!("⭐ StarBox is running at http://{addr}");
-    println!("   State (catalog, notes, tags) persists in {}", state_path().display());
-    println!("   Enter a GitHub username, or paste a list of repos. Ctrl+C to stop.");
+    ready(actual_port, &api_token);
 
     for request in server.incoming_requests() {
         if ACTIVE_HANDLERS.fetch_add(1, Ordering::SeqCst) >= MAX_HANDLERS {
@@ -615,13 +711,14 @@ pub fn serve(port: u16) -> std::io::Result<()> {
             continue;
         }
         let cache = Arc::clone(&cache);
+        let api_token = Arc::clone(&api_token);
         let spawned = std::thread::Builder::new().spawn(move || {
             struct Slot;
             impl Drop for Slot {
                 fn drop(&mut self) { ACTIVE_HANDLERS.fetch_sub(1, Ordering::SeqCst); }
             }
             let _slot = Slot; // released even if handle() panics
-            handle(request, cache);
+            handle(request, cache, actual_port, api_token);
         });
         if spawned.is_err() {
             // Thread creation failed (resource exhaustion): free the slot
@@ -631,6 +728,17 @@ pub fn serve(port: u16) -> std::io::Result<()> {
     }
     #[allow(unreachable_code)]
     Ok(())
+}
+
+/// Run the StarBox server on 127.0.0.1:`port` forever and print the launch
+/// link for the CLI/browser UI. The desktop shell uses `serve_with_ready`.
+pub fn serve(port: u16) -> std::io::Result<()> {
+    serve_with_ready(port, |actual_port, token| {
+        println!("⭐ StarBox is running at http://127.0.0.1:{actual_port}");
+        println!("   Open this launch link: http://127.0.0.1:{actual_port}/?starbox_token={token}");
+        println!("   State (catalog, notes, tags) persists in {}", state_path().display());
+        println!("   Enter a GitHub username, or paste a list of repos. Ctrl+C to stop.");
+    })
 }
 
 /// GITHUB_TOKEN env fallback (reads only). A malformed value used to be
@@ -651,44 +759,66 @@ fn env_token() -> Option<String> {
     }
 }
 
-fn handle(mut req: tiny_http::Request, cache: Cache) {
+/// Loopback host with the exact port this server is bound to. A bare host is
+/// accepted only on port 80, where browsers omit the default port.
+fn host_allowed(value: &str, port: u16) -> bool {
+    let h = value.trim().to_ascii_lowercase();
+    let port_text = port.to_string();
+    for name in ["127.0.0.1", "localhost", "[::1]"] {
+        if h == name {
+            return port == 80;
+        }
+        if let Some(rest) = h.strip_prefix(name).and_then(|r| r.strip_prefix(':')) {
+            if rest == port_text {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn origin_allowed(value: Option<&str>, port: u16) -> bool {
+    let Some(raw) = value else { return true; };
+    let o = raw.trim().to_ascii_lowercase();
+    let Some(rest) = o.strip_prefix("http://") else { return false; };
+    host_allowed(rest, port)
+}
+
+fn handle(mut req: tiny_http::Request, cache: Cache, port: u16, api_token: Arc<str>) {
     let url = req.url().to_string();
     let (path, query) = match url.split_once('?') {
         Some((p, q)) => (p.to_string(), q.to_string()),
         None => (url.clone(), String::new()),
     };
     // Local-only guard: reject DNS-rebinding / cross-site requests. Any site
-    // can POST to 127.0.0.1; a foreign Host or Origin means it isn't our UI.
-    let host_ok = header_value(&req, "host").map(|h| {
-        let h = h.trim().to_lowercase();
-        h == "localhost" || h.starts_with("localhost:")
-            || h == "127.0.0.1" || h.starts_with("127.0.0.1:")
-            || h == "[::1]" || h.starts_with("[::1]:")
-    }).unwrap_or(false);
-    let origin_ok = match header_value(&req, "origin") {
-        None => true,
-        Some(o) => {
-            // Parse scheme://host[:port] exactly — prefix checks would let
-            // http://localhost.evil.example through.
-            let o = o.trim().to_lowercase();
-            match o.strip_prefix("http://") {
-                Some(rest) => {
-                    let host = rest.split('/').next().unwrap_or("");
-                    let host = host.rsplit_once(':')
-                        .filter(|(_, port)| port.chars().all(|c| c.is_ascii_digit()))
-                        .map(|(h, _)| h).unwrap_or(host);
-                    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
-                }
-                None => false,
-            }
-        }
-    };
+    // can POST to 127.0.0.1; a foreign Host/Origin or the wrong port means it
+    // isn't our UI.
+    let host_ok = header_value(&req, "host")
+        .map(|h| host_allowed(&h, port))
+        .unwrap_or(false);
+    let origin_ok = origin_allowed(header_value(&req, "origin").as_deref(), port);
     if !host_ok || !origin_ok {
         let _ = req.respond(
             json_response(json!({"error": "Forbidden: StarBox only answers its own local UI."}))
                 .with_status_code(StatusCode(403)),
         );
         return;
+    }
+    // Every API route needs the per-launch token. Check it before reading a
+    // request body, parsing GitHub credentials, or starting any upstream work.
+    if path.starts_with("/api/") {
+        let supplied = header_value(&req, "x-starbox-token");
+        let expected: &str = &api_token;
+        if !api_token_matches(supplied.as_deref(), expected) {
+            let response = json_response(json!({
+                "error": "This tab is not connected to StarBox. Open the launch link printed by StarBox."
+            }))
+            .with_status_code(StatusCode(401))
+            // Lets the UI tell a missing StarBox token apart from GitHub 401s.
+            .with_header(Header::from_bytes(&b"X-StarBox-Auth"[..], &b"required"[..]).unwrap());
+            let _ = req.respond(response);
+            return;
+        }
     }
     // Write endpoints never inherit the env token: a local process that can
     // reach this port must not gain star-write power it doesn't hold.
@@ -705,7 +835,9 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
         }
     };
 
-    let result: Result<Response<std::io::Cursor<Vec<u8>>>, (u16, String)> = match (req.method(), path.as_str()) {
+    let result: Result<Response<std::io::Cursor<Vec<u8>>>, (u16, String)> = {
+    let deadline = Instant::now() + REQUEST_BUDGET;
+    match (req.method(), path.as_str()) {
         (Method::Get, "/") | (Method::Get, "/index.html") | (Method::Head, "/") => Ok(html_response(INDEX_HTML)),
         (Method::Get, "/logo.svg") | (Method::Head, "/logo.svg") => Ok(svg_response(LOGO_SVG)),
         (Method::Get, "/api/health") => Ok(json_response(json!({"ok": true, "app": "starbox"}))),
@@ -725,11 +857,11 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
         (Method::Get, "/api/starred") => {
             let user = query_param(&query, "user").unwrap_or_default();
             let refresh = query_param(&query, "refresh").as_deref() == Some("1");
-            starred(&user, token.as_deref(), &cache, refresh).map(json_response)
+            starred(&user, token.as_deref(), &cache, refresh, deadline).map(json_response)
         }
         (Method::Get, "/api/detail") => {
             let repo = query_param(&query, "repo").unwrap_or_default();
-            detail(&repo, token.as_deref(), &cache).map(json_response)
+            detail(&repo, token.as_deref(), &cache, deadline).map(json_response)
         }
         (Method::Get, "/api/theme-link") => {
             let link = query_param(&query, "url").unwrap_or_default();
@@ -742,18 +874,18 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
         (Method::Post, "/api/unstar") | (Method::Post, "/api/restar") | (Method::Post, "/api/lists-sync") => {
             read_json_body(&mut req, 1_000_000, "That request is too large (1 MB max).")
                 .and_then(|body| match path.as_str() {
-                    "/api/unstar" => unstar(&body, token.as_deref()),
-                    "/api/restar" => restar(&body, token.as_deref()),
-                    _ => lists_sync(&body, token.as_deref()),
+                    "/api/unstar" => unstar(&body, token.as_deref(), deadline),
+                    "/api/restar" => restar(&body, token.as_deref(), deadline),
+                    _ => lists_sync(&body, token.as_deref(), deadline),
                 }).map(json_response)
         }
         (Method::Post, "/api/releases") => {
             read_json_body(&mut req, 1_000_000, "That request is too large (1 MB max).")
-                .and_then(|body| releases(&body, token.as_deref())).map(json_response)
+                .and_then(|body| releases(&body, token.as_deref(), deadline)).map(json_response)
         }
         (Method::Post, "/api/enrich") => {
             read_json_body(&mut req, 16_000_000, "That list is too large (16 MB max).")
-                .and_then(|body| enrich(&body, token.as_deref(), &cache)).map(json_response)
+                .and_then(|body| enrich(&body, token.as_deref(), &cache, deadline)).map(json_response)
         }
         (_, "/") | (_, "/index.html") | (_, "/api/health") | (_, "/api/starred")
         | (_, "/api/detail") | (_, "/api/enrich") | (_, "/api/releases") | (_, "/api/unstar") | (_, "/api/restar") | (_, "/api/lists-sync") | (_, "/api/export") | (_, "/api/state")
@@ -761,7 +893,7 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
             Err((405, "Method not allowed.".into()))
         }
         _ => Err((404, "Not found".into())),
-    };
+    } };
 
     let response = match result {
         Ok(r) => r,
@@ -780,7 +912,7 @@ fn agent() -> ureq::Agent {
     AGENT
         .get_or_init(|| {
             let mut builder = ureq::Agent::config_builder()
-                .timeout_global(Some(Duration::from_secs(30)))
+                .timeout_global(Some(CALL_TIMEOUT))
                 .http_status_as_error(false)
                 .tls_config(
                     ureq::tls::TlsConfig::builder()
@@ -806,31 +938,76 @@ fn agent() -> ureq::Agent {
         .clone()
 }
 
+/// Time left for one upstream call, capped at the normal per-call timeout.
+fn remaining_timeout(deadline: Instant) -> Result<Duration, (u16, String)> {
+    let now = Instant::now();
+    let Some(rem) = deadline.checked_duration_since(now) else {
+        return Err((504, DEADLINE_MSG.to_string()));
+    };
+    if rem.is_zero() {
+        return Err((504, DEADLINE_MSG.to_string()));
+    }
+    Ok(rem.min(CALL_TIMEOUT))
+}
+
+/// True for statuses that mean every later GitHub call will fail the same way.
+/// Batches stop on any 401/403/429, including generic forbidden answers.
+fn fatal_github_status(code: u16, _msg: &str) -> bool {
+    matches!(code, 401 | 403 | 429)
+}
+
+/// Same idea for GraphQL error messages that arrive inside an HTTP 200 body.
+fn fatal_github_message(msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    m.contains("bad credentials")
+        || m.contains("rate limit")
+        || m.contains("abuse detection")
+        || m.contains("http 401")
+        || m.contains("http 429")
+}
+
 /// ETag cache: GitHub 304 responses to authorized conditional requests don't
 /// count against the rate limit, so repeat refreshes are near-free. Persisted
 /// in ~/.starbox/cache.json (0600) so it survives restarts. Keyed by URL +
 /// a hash of the token, so private data never crosses accounts.
-struct EtagEntry { etag: String, body: Value, at: Instant, last_page: Option<u32> }
+struct EtagEntry { etag: String, body: Arc<Value>, size: usize, at: Instant, used: Instant, last_page: Option<u32> }
+
+/// Read at most `max` bytes; an oversized cache file is ignored, not parsed.
+fn read_limited_text(path: &std::path::Path, max: u64) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut text = String::new();
+    file.take(max.saturating_add(1)).read_to_string(&mut text).ok()?;
+    if text.len() as u64 > max { None } else { Some(text) }
+}
+
+fn load_etag_cache_from(text: &str) -> HashMap<String, EtagEntry> {
+    let mut map = HashMap::new();
+    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(text) else { return map; };
+    let mut bytes = 0usize;
+    let at = Instant::now().checked_sub(CACHE_TTL).unwrap_or_else(Instant::now);
+    for (k, mut v) in obj {
+        if map.len() >= MAX_ETAG_ENTRIES { break; }
+        let Some(fields) = v.as_object_mut() else { continue; };
+        let Some(etag) = fields.get("etag").and_then(|e| e.as_str()).map(String::from) else { continue; };
+        let Some(body) = fields.remove("body") else { continue; };
+        let size = json_size(&body);
+        if size > MAX_ETAG_BYTES.saturating_sub(bytes) { continue; }
+        bytes += size;
+        let last_page = fields.get("last").and_then(|p| p.as_u64()).map(|p| p as u32);
+        // Loaded entries revalidate on first use via ETag and are evicted
+        // before entries fetched during this run.
+        map.insert(k, EtagEntry { etag, body: Arc::new(body), size, at, used: at, last_page });
+    }
+    map
+}
+
 fn etag_cache() -> &'static Mutex<HashMap<String, EtagEntry>> {
     static CACHE: OnceLock<Mutex<HashMap<String, EtagEntry>>> = OnceLock::new();
     CACHE.get_or_init(|| {
-        let mut map = HashMap::new();
-        if let Ok(text) = std::fs::read_to_string(data_dir().join("cache.json")) {
-            if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&text) {
-                for (k, v) in obj {
-                    if let (Some(etag), Some(body)) =
-                        (v.get("etag").and_then(|e| e.as_str()), v.get("body"))
-                    {
-                        map.insert(k, EtagEntry {
-                            etag: etag.to_string(), body: body.clone(),
-                            last_page: v.get("last").and_then(|p| p.as_u64()).map(|p| p as u32),
-                            // Loaded entries revalidate on first use.
-                            at: Instant::now().checked_sub(CACHE_TTL).unwrap_or_else(Instant::now),
-                        });
-                    }
-                }
-            }
-        }
+        let path = data_dir().join("cache.json");
+        let map = read_limited_text(&path, MAX_ETAG_FILE_BYTES)
+            .map(|text| load_etag_cache_from(&text))
+            .unwrap_or_default();
         Mutex::new(map)
     })
 }
@@ -841,6 +1018,32 @@ fn etag_key(url: &str, token: Option<&str>) -> String {
     token.unwrap_or("").hash(&mut h);
     format!("{url}#{:x}", h.finish())
 }
+
+/// Insert one entry, evicting least-recently-used ones to stay within bounds.
+fn etag_put_limited(map: &mut HashMap<String, EtagEntry>, key: String, etag: String,
+    body: Value, last_page: Option<u32>, max_entries: usize, max_bytes: usize) {
+    let size = json_size(&body);
+    if size > max_bytes || max_entries == 0 { return; }
+    map.remove(&key);
+    let mut total: usize = map.values().map(|e| e.size).sum();
+    while !map.is_empty() && (map.len() >= max_entries || total.saturating_add(size) > max_bytes) {
+        let oldest = map.iter().min_by_key(|(_, e)| e.used).map(|(k, _)| k.clone());
+        let Some(k) = oldest else { break; };
+        if let Some(removed) = map.remove(&k) { total = total.saturating_sub(removed.size); }
+    }
+    let now = Instant::now();
+    map.insert(key, EtagEntry { etag, body: Arc::new(body), size, at: now, used: now, last_page });
+}
+fn etag_put(key: String, etag: String, body: Value, last_page: Option<u32>) {
+    let mut map = etag_cache().lock().unwrap_or_else(|e| e.into_inner());
+    etag_put_limited(&mut map, key, etag, body, last_page, MAX_ETAG_ENTRIES, MAX_ETAG_BYTES);
+}
+
+/// Serialize snapshot references without holding the cache lock or cloning bodies.
+#[derive(Serialize)]
+struct EtagFileEntry<'a> { etag: &'a str, body: &'a Value, last: Option<u32> }
+struct EtagSnapshot { etag: String, body: Arc<Value>, last_page: Option<u32> }
+
 fn save_etag_cache() {
     static LAST: OnceLock<Mutex<Instant>> = OnceLock::new();
     let last = LAST.get_or_init(|| Mutex::new(Instant::now().checked_sub(Duration::from_secs(60)).unwrap_or_else(Instant::now)));
@@ -848,15 +1051,23 @@ fn save_etag_cache() {
         if t.elapsed() < Duration::from_secs(5) { return; }
         *t = Instant::now();
     }
-    // Snapshot under the lock, write outside it — disk IO must not block
-    // every other handler waiting on the cache mutex.
-    let snapshot = etag_cache().lock().ok().map(|map| {
-        let obj: serde_json::Map<String, Value> = map.iter()
-            .map(|(k, e)| (k.clone(), json!({"etag": e.etag, "body": e.body, "last": e.last_page})))
-            .collect();
-        Value::Object(obj).to_string()
+    // Snapshot under the lock, serialize and write outside it — disk IO and
+    // JSON encoding must not block every other handler waiting on the cache.
+    let snapshot: Option<Vec<(String, EtagSnapshot)>> = etag_cache().lock().ok().map(|map| {
+        map.iter().map(|(k, e)| (k.clone(), EtagSnapshot {
+            etag: e.etag.clone(), body: Arc::clone(&e.body), last_page: e.last_page,
+        })).collect()
     });
-    if let Some(text) = snapshot {
+    let text = snapshot.and_then(|snap| {
+        let mut file: HashMap<&str, EtagFileEntry> = HashMap::with_capacity(snap.len());
+        for (k, s) in &snap {
+            file.insert(k.as_str(), EtagFileEntry {
+                etag: &s.etag, body: s.body.as_ref(), last: s.last_page,
+            });
+        }
+        serde_json::to_string(&file).ok()
+    });
+    if let Some(text) = text {
         let dir = data_dir();
         if std::fs::create_dir_all(&dir).is_ok() {
             #[cfg(unix)]
@@ -886,6 +1097,38 @@ fn save_etag_cache() {
                 }
             }
         }
+    }
+}
+
+/// Identical concurrent GETs wait on the first request instead of stampeding
+/// GitHub (and each other) for the same URL and token.
+struct Flight {
+    result: Mutex<Option<Result<(Value, Option<u32>), (u16, String)>>>,
+    ready: Condvar,
+}
+fn flights() -> &'static Mutex<HashMap<String, Arc<Flight>>> {
+    static FLIGHTS: OnceLock<Mutex<HashMap<String, Arc<Flight>>>> = OnceLock::new();
+    FLIGHTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+struct FlightLeader { key: String, flight: Arc<Flight>, finished: bool }
+impl FlightLeader {
+    fn complete(mut self, result: Result<(Value, Option<u32>), (u16, String)>)
+        -> Result<(Value, Option<u32>), (u16, String)> {
+        *self.flight.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(result.clone());
+        self.finished = true;
+        self.flight.ready.notify_all();
+        flights().lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
+        result
+    }
+}
+impl Drop for FlightLeader {
+    fn drop(&mut self) {
+        if self.finished { return; }
+        *self.flight.result.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(Err((500, "Request was interrupted.".to_string())));
+        self.finished = true;
+        self.flight.ready.notify_all();
+        flights().lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
     }
 }
 
@@ -928,114 +1171,201 @@ fn github_error_message(resp: &mut ureq::http::Response<ureq::Body>, code: u16) 
     }
 }
 
-fn github_get(url: &str, token: Option<&str>, star_json: bool) -> Result<Value, (u16, String)> {
-    github_get_full(url, token, star_json, false).map(|(body, _)| body)
+fn github_get(url: &str, token: Option<&str>, star_json: bool, deadline: Option<Instant>)
+    -> Result<Value, (u16, String)> {
+    github_get_full(url, token, star_json, false, deadline).map(|(body, _)| body)
 }
 
 /// Same as github_get, plus the Link header's last page (paginated endpoints
 /// only). `force` revalidates a fresh ETag entry with If-None-Match instead
-/// of serving it (force-refresh).
-fn github_get_full(url: &str, token: Option<&str>, star_json: bool, force: bool)
-    -> Result<(Value, Option<u32>), (u16, String)> {
-    let agent = agent();
+/// of serving it (force-refresh). Identical concurrent calls share one flight.
+fn github_get_full(url: &str, token: Option<&str>, star_json: bool, force: bool,
+    deadline: Option<Instant>) -> Result<(Value, Option<u32>), (u16, String)> {
     let key = etag_key(url, token);
-    let cached_etag = {
-        let map = etag_cache().lock().unwrap_or_else(|e| e.into_inner());
-        match map.get(&key) {
-            Some(e) if !force && e.at.elapsed() < CACHE_TTL => return Ok((e.body.clone(), e.last_page)),
-            Some(e) => Some(e.etag.clone()),
-            None => None,
+    let fresh = {
+        let mut map = etag_cache().lock().unwrap_or_else(|e| e.into_inner());
+        match map.get_mut(&key) {
+            Some(e) if !force && e.at.elapsed() < CACHE_TTL => {
+                e.used = Instant::now();
+                Some((Arc::clone(&e.body), e.last_page))
+            }
+            _ => None,
         }
     };
+    if let Some((body, last_page)) = fresh {
+        return Ok(((*body).clone(), last_page));
+    }
+
+    enum FlightRole { Wait(Arc<Flight>), Lead(FlightLeader) }
+    let role = {
+        // Claiming leadership and checking for an existing flight happen under
+        // the same lock, so identical requests cannot start two leaders.
+        let mut map = flights().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(flight) = map.get(&key).cloned() {
+            FlightRole::Wait(flight)
+        } else {
+            let flight = Arc::new(Flight { result: Mutex::new(None), ready: Condvar::new() });
+            map.insert(key.clone(), Arc::clone(&flight));
+            FlightRole::Lead(FlightLeader { key: key.clone(), flight, finished: false })
+        }
+    };
+    let leader = match role {
+        FlightRole::Wait(flight) => {
+            let mut guard = flight.result.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(result) = guard.clone() { return result; }
+                guard = flight.ready.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+        FlightRole::Lead(leader) => leader,
+    };
+    // A previous leader may have filled the cache just before we took over.
+    if !force {
+        let fresh = {
+            let mut map = etag_cache().lock().unwrap_or_else(|e| e.into_inner());
+            match map.get_mut(&key) {
+                Some(e) if e.at.elapsed() < CACHE_TTL => {
+                    e.used = Instant::now();
+                    Some((Arc::clone(&e.body), e.last_page))
+                }
+                _ => None,
+            }
+        };
+        if let Some((body, last_page)) = fresh {
+            return leader.complete(Ok(((*body).clone(), last_page)));
+        }
+    }
 
     let accept = if star_json {
         "application/vnd.github.star+json"
     } else {
         "application/vnd.github+json"
     };
-    let mut request = agent
-        .get(url)
-        .header("User-Agent", concat!("StarBox/", env!("CARGO_PKG_VERSION")))
-        .header("Accept", accept)
-        .header("X-GitHub-Api-Version", "2022-11-28");
-    if let Some(t) = token {
-        request = request.header("Authorization", &format!("Bearer {}", t.trim()));
-    }
-    if let Some(etag) = &cached_etag {
-        request = request.header("If-None-Match", etag);
-    }
+    let agent = agent();
+    let result = (|| -> Result<(Value, Option<u32>), (u16, String)> {
+        let mut cached_etag = {
+            let map = etag_cache().lock().unwrap_or_else(|e| e.into_inner());
+            map.get(&key).map(|e| e.etag.clone())
+        };
+        loop {
+            let timeout = match deadline {
+                Some(d) => remaining_timeout(d)?,
+                None => CALL_TIMEOUT,
+            };
+            let mut request = agent
+                .get(url)
+                .config()
+                .timeout_global(Some(timeout))
+                .build()
+                .header("User-Agent", concat!("StarBox/", env!("CARGO_PKG_VERSION")))
+                .header("Accept", accept)
+                .header("X-GitHub-Api-Version", "2022-11-28");
+            if let Some(t) = token {
+                request = request.header("Authorization", &format!("Bearer {}", t.trim()));
+            }
+            if let Some(etag) = &cached_etag {
+                request = request.header("If-None-Match", etag);
+            }
 
-    let mut resp = request
-        .call()
-        .map_err(|e| (502, format!("Could not reach api.github.com: {e}")))?;
-    let code = resp.status().as_u16();
-    let resp_last = resp.headers().get("link")
-        .and_then(|v| v.to_str().ok()).and_then(link_last_page);
-    if code == 304 {
-        let mut map = etag_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(e) = map.get_mut(&key) {
-            e.at = Instant::now();
-            if resp_last.is_some() { e.last_page = resp_last; }
-            return Ok((e.body.clone(), e.last_page));
-        }
-    }
-    if (200..300).contains(&code) {
-        let etag = resp.headers().get("etag")
-            .and_then(|v| v.to_str().ok()).map(String::from);
-        let body = read_json_capped(&mut resp, MAX_JSON_BYTES)
-            .map_err(|e| (502, format!("GitHub sent something unreadable: {e}")))?;
-        if let Some(etag) = etag {
-            if let Ok(mut map) = etag_cache().lock() {
-                if map.len() > 2000 { map.clear(); }
-                map.insert(key, EtagEntry { etag, body: body.clone(), at: Instant::now(), last_page: resp_last });
+            let mut resp = request
+                .call()
+                .map_err(|e| {
+                    if deadline.is_some_and(|d| Instant::now() >= d) {
+                        (504, DEADLINE_MSG.to_string())
+                    } else {
+                        (502, format!("Could not reach api.github.com: {e}"))
+                    }
+                })?;
+            let code = resp.status().as_u16();
+            let resp_last = resp.headers().get("link")
+                .and_then(|v| v.to_str().ok()).and_then(link_last_page);
+            if code == 304 {
+                let hit = {
+                    let mut map = etag_cache().lock().unwrap_or_else(|e| e.into_inner());
+                    map.get_mut(&key).map(|e| {
+                        let now = Instant::now();
+                        e.at = now;
+                        e.used = now;
+                        if resp_last.is_some() { e.last_page = resp_last; }
+                        (Arc::clone(&e.body), e.last_page)
+                    })
+                };
+                if let Some((body, last_page)) = hit {
+                    return Ok(((*body).clone(), last_page));
+                }
+                if cached_etag.is_some() {
+                    // Cached copy vanished between request and 304: retry
+                    // unconditionally instead of returning an empty result.
+                    cached_etag = None;
+                    continue;
+                }
+                return Err((502, "GitHub sent a 304 but StarBox had no cached copy. Try again.".to_string()));
             }
-            save_etag_cache();
-        }
-        return Ok((body, resp_last));
-    }
-    let remaining = resp
-        .headers()
-        .get("x-ratelimit-remaining")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("?")
-        .to_string();
-    let msg = match code {
-        404 => "Not found on GitHub (check the username / repo name).".to_string(),
-        401 => "GitHub rejected that token. It may be expired. Paste a new one in the sidebar under GitHub Token, or clear it to go tokenless.".to_string(),
-        403 | 429 if remaining == "0" => {
-            let reset = resp.headers().get("x-ratelimit-reset")
+            if (200..300).contains(&code) {
+                let etag = resp.headers().get("etag")
+                    .and_then(|v| v.to_str().ok()).map(String::from);
+                let body = read_json_capped(&mut resp, MAX_JSON_BYTES)
+                    .map_err(|e| (502, format!("GitHub sent something unreadable: {e}")))?;
+                if let Some(etag) = etag {
+                    etag_put(key.clone(), etag, body.clone(), resp_last);
+                    save_etag_cache();
+                }
+                return Ok((body, resp_last));
+            }
+            let remaining = resp
+                .headers()
+                .get("x-ratelimit-remaining")
                 .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<i64>().ok())
-                .map(|epoch| {
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs() as i64).unwrap_or(0);
-                    let mins = ((epoch - now).max(0) + 59) / 60;
-                    format!(" It resets in about {mins} minute(s).")
-                })
-                .unwrap_or_default();
-            format!("GitHub API rate limit hit.{reset} Open GitHub Token in the sidebar and click \"Create a token on GitHub\" to raise the limit from 60 to 5,000 requests/hour.")
+                .unwrap_or("?")
+                .to_string();
+            let msg = match code {
+                404 => "Not found on GitHub (check the username / repo name).".to_string(),
+                401 => "GitHub rejected that token. It may be expired. Paste a new one in the sidebar under GitHub Token, or clear it to go tokenless.".to_string(),
+                403 | 429 if remaining == "0" => {
+                    let reset = resp.headers().get("x-ratelimit-reset")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.parse::<i64>().ok())
+                        .map(|epoch| {
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs() as i64).unwrap_or(0);
+                            let mins = ((epoch - now).max(0) + 59) / 60;
+                            format!(" It resets in about {mins} minute(s).")
+                        })
+                        .unwrap_or_default();
+                    format!("GitHub API rate limit hit.{reset} Open GitHub Token in the sidebar and click \"Create a token on GitHub\" to raise the limit from 60 to 5,000 requests/hour.")
+                }
+                403 | 429 => {
+                    // Secondary rate limit or abuse detection: retry-after present.
+                    let retry = resp.headers().get("retry-after")
+                        .and_then(|v| v.to_str().ok()).map(String::from);
+                    match retry {
+                        Some(secs) => format!("GitHub rate limit hit (secondary). Retry in about {secs} second(s), or add a token under GitHub Token in the sidebar."),
+                        None => github_error_message(&mut resp, code),
+                    }
+                }
+                _ => github_error_message(&mut resp, code),
+            };
+            return Err((code, msg));
         }
-        403 | 429 => {
-            // Secondary rate limit or abuse detection: retry-after present.
-            let retry = resp.headers().get("retry-after")
-                .and_then(|v| v.to_str().ok()).map(String::from);
-            match retry {
-                Some(secs) => format!("GitHub rate limit hit (secondary). Retry in about {secs} second(s), or add a token under GitHub Token in the sidebar."),
-                None => github_error_message(&mut resp, code),
-            }
-        }
-        _ => github_error_message(&mut resp, code),
-    };
-    Err((code, msg))
+    })();
+    leader.complete(result)
 }
 
 
 /// GET a GitHub endpoint as raw text (for README markdown).
-fn github_get_text(url: &str, token: Option<&str>, accept: &str) -> Result<String, (u16, String)> {
+fn github_get_text(url: &str, token: Option<&str>, accept: &str, deadline: Option<Instant>)
+    -> Result<String, (u16, String)> {
     let agent = agent();
+    let timeout = match deadline {
+        Some(d) => remaining_timeout(d)?,
+        None => CALL_TIMEOUT,
+    };
     let mut request = agent
         .get(url)
+        .config()
+        .timeout_global(Some(timeout))
+        .build()
         .header("User-Agent", concat!("StarBox/", env!("CARGO_PKG_VERSION")))
         .header("Accept", accept)
         .header("X-GitHub-Api-Version", "2022-11-28");
@@ -1044,7 +1374,13 @@ fn github_get_text(url: &str, token: Option<&str>, accept: &str) -> Result<Strin
     }
     let mut resp = request
         .call()
-        .map_err(|e| (502, format!("Could not reach api.github.com: {e}")))?;
+        .map_err(|e| {
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                (504, DEADLINE_MSG.to_string())
+            } else {
+                (502, format!("Could not reach api.github.com: {e}"))
+            }
+        })?;
     let code = resp.status().as_u16();
     if (200..300).contains(&code) {
         // Cap at 1 MB: only a 6k excerpt + install-command scan use this,
@@ -1176,7 +1512,7 @@ fn detect_install_commands(readme: &str) -> Vec<String> {
 }
 
 /// GET /api/detail?repo=owner/repo — README excerpt, latest release, install commands.
-fn detail(repo_ref: &str, token: Option<&str>, cache: &Cache) -> Result<Value, (u16, String)> {
+fn detail(repo_ref: &str, token: Option<&str>, cache: &Cache, deadline: Instant) -> Result<Value, (u16, String)> {
     let name = parse_repo_ref(repo_ref)
         .ok_or((400, "Use ?repo=owner/repo".to_string()))?;
     let cache_key = etag_key(&format!("detail:{}", name.to_lowercase()), token);
@@ -1189,8 +1525,8 @@ fn detail(repo_ref: &str, token: Option<&str>, cache: &Cache) -> Result<Value, (
     let readme_url = format!("https://api.github.com/repos/{name}/readme");
     let release_url = format!("https://api.github.com/repos/{name}/releases/latest");
     let (readme_result, release_result) = std::thread::scope(|scope| {
-        let readme = scope.spawn(|| github_get_text(&readme_url, token, "application/vnd.github.raw+json"));
-        let release = scope.spawn(|| github_get(&release_url, token, false));
+        let readme = scope.spawn(|| github_get_text(&readme_url, token, "application/vnd.github.raw+json", Some(deadline)));
+        let release = scope.spawn(|| github_get(&release_url, token, false, Some(deadline)));
         (
             readme.join().unwrap_or_else(|_| Err((500, "README fetch failed.".to_string()))),
             release.join().unwrap_or_else(|_| Err((500, "Release fetch failed.".to_string()))),
@@ -1217,7 +1553,7 @@ fn detail(repo_ref: &str, token: Option<&str>, cache: &Cache) -> Result<Value, (
     if readme.is_empty() && matches!(&release_result, Err((404, _))) {
         // No README and no releases: verify the repo exists at all before
         // returning (and caching) an empty success for a bogus name.
-        github_get(&format!("https://api.github.com/repos/{name}"), token, false)?;
+        github_get(&format!("https://api.github.com/repos/{name}"), token, false, Some(deadline))?;
     }
     let release_error = match &release_result {
         Err((code, msg)) if *code != 404 => Some(msg.clone()),
@@ -1249,31 +1585,36 @@ fn detail(repo_ref: &str, token: Option<&str>, cache: &Cache) -> Result<Value, (
 }
 
 fn cached(cache: &Cache, key: &str) -> Option<Value> {
-    let map = cache.lock().ok()?;
-    let (at, value) = map.get(key)?;
-    if at.elapsed() < CACHE_TTL {
-        Some(value.clone())
-    } else {
-        None
-    }
+    let value = {
+        let mut map = cache.lock().ok()?;
+        let entry = map.get_mut(key)?;
+        if entry.at.elapsed() >= CACHE_TTL { return None; }
+        entry.used = Instant::now();
+        Arc::clone(&entry.value)
+    };
+    Some((*value).clone())
 }
 
 fn store(cache: &Cache, key: String, value: Value) {
-    if let Ok(mut map) = cache.lock() {
-        map.retain(|_, (at, _)| at.elapsed() < CACHE_TTL);
-        while map.len() >= MAX_CACHE_ENTRIES {
-            let oldest = map.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone());
-            match oldest {
-                Some(k) => { map.remove(&k); }
-                None => break,
-            }
-        }
-        map.insert(key, (Instant::now(), value));
+    let size = json_size(&value);
+    if size > MAX_CACHE_BYTES { return; }
+    let Ok(mut map) = cache.lock() else { return; };
+    map.retain(|_, e| e.at.elapsed() < CACHE_TTL);
+    map.remove(&key);
+    let mut total: usize = map.values().map(|e| e.size).sum();
+    while !map.is_empty()
+        && (map.len() >= MAX_CACHE_ENTRIES || total.saturating_add(size) > MAX_CACHE_BYTES)
+    {
+        let oldest = map.iter().min_by_key(|(_, e)| e.used).map(|(k, _)| k.clone());
+        let Some(k) = oldest else { break; };
+        if let Some(removed) = map.remove(&k) { total = total.saturating_sub(removed.size); }
     }
+    let now = Instant::now();
+    map.insert(key, CacheEntry { at: now, used: now, value: Arc::new(value), size });
 }
 
 /// GET /api/starred?user=NAME — every repo that user has starred, enriched.
-fn starred(user: &str, token: Option<&str>, cache: &Cache, refresh: bool) -> Result<Value, (u16, String)> {
+fn starred(user: &str, token: Option<&str>, cache: &Cache, refresh: bool, deadline: Instant) -> Result<Value, (u16, String)> {
     let user = user.trim().trim_start_matches('@');
     if user.is_empty() || user.len() > 39 || user.starts_with('-') || user.ends_with('-')
         || !user.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
@@ -1312,12 +1653,22 @@ fn starred(user: &str, token: Option<&str>, cache: &Cache, refresh: bool) -> Res
     // are fetched in small parallel batches instead of all at once, so large
     // catalogs stay under GitHub's rate limits. Without a Link header, pages
     // go one at a time.
-    let (first, link_last) = github_get_full(&page_url(1), token, true, refresh)?;
+    let (first, link_last) = github_get_full(&page_url(1), token, true, refresh, Some(deadline))?;
     let mut full = absorb_page(&first, &mut repos)?;
     let total = link_last.map_or(MAX_STARRED_PAGES, |last| last.min(MAX_STARRED_PAGES));
     let mut truncated = link_last.is_some_and(|last| last > MAX_STARRED_PAGES);
     let mut next_page = 2;
     while full && next_page <= total {
+        if Instant::now() >= deadline {
+            if repos.is_empty() { return Err((504, DEADLINE_MSG.to_string())); }
+            return Ok(json!({
+                "source": format!("starred by @{user}"),
+                "count": repos.len(),
+                "truncated": truncated,
+                "errors": [{"input": "pages", "error": DEADLINE_MSG}],
+                "repos": repos,
+            }));
+        }
         let end = if link_last.is_some() {
             (next_page + STARRED_PAGE_BATCH - 1).min(total)
         } else {
@@ -1327,7 +1678,7 @@ fn starred(user: &str, token: Option<&str>, cache: &Cache, refresh: bool) -> Res
             let handles: Vec<_> = (next_page..=end)
                 .map(|page| {
                     let url = page_url(page);
-                    scope.spawn(move || github_get_full(&url, token, true, refresh).map(|(v, _)| v))
+                    scope.spawn(move || github_get_full(&url, token, true, refresh, Some(deadline)).map(|(v, _)| v))
                 })
                 .collect();
             handles.into_iter().zip(next_page..=end)
@@ -1376,20 +1727,20 @@ fn starred(user: &str, token: Option<&str>, cache: &Cache, refresh: bool) -> Res
 /// vs one REST call each.
 /// - Done: repos fetched; `not_found` = null aliases (the only authoritative
 ///   missing signal — renames resolve under the new full_name); `fill` =
-///   names a failed chunk never reached, for REST to fill individually.
-/// - Fatal: auth/rate-limit — REST would fail the same way hundreds of
-///   times, so fail fast with GitHub's message instead.
+///   names a failed chunk never reached, for REST to fill individually;
+///   `stopped` = auth/rate-limit message after earlier chunks succeeded.
+/// - Fatal: auth/rate-limit before any progress — REST would repeat it
+///   hundreds of times, so fail fast with GitHub's message instead.
 /// - Unavailable: GraphQL unusable before any progress; caller does REST.
 enum GraphqlOutcome {
-    Done { repos: Vec<Repo>, not_found: Vec<String>, fill: Vec<String> },
+    Done { repos: Vec<Repo>, not_found: Vec<String>, fill: Vec<String>, stopped: Option<String> },
     Fatal(u16, String),
     Unavailable,
 }
-fn enrich_graphql(names: &[String], token: &str) -> GraphqlOutcome {
+fn enrich_graphql(names: &[String], token: &str, deadline: Instant, cache: &Cache) -> GraphqlOutcome {
     let mut out: Vec<Repo> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     let mut fill: Vec<String> = Vec::new();
-    let started = Instant::now();
     let chunks: Vec<&[String]> = names.chunks(50).collect();
     for (ci, chunk) in chunks.iter().enumerate() {
         let chunk = *chunk;
@@ -1402,12 +1753,26 @@ fn enrich_graphql(names: &[String], token: &str) -> GraphqlOutcome {
                 for rest in &chunks[ci..] {
                     fill.extend(rest.iter().cloned());
                 }
-                return GraphqlOutcome::Done { repos: out, not_found: missing, fill };
+                return GraphqlOutcome::Done { repos: out, not_found: missing, fill, stopped: None };
             }};
         }
-        if started.elapsed() > Duration::from_secs(120) {
-            chunk_failed!();
+        // Fatal auth/rate limit: keep earlier chunks as partial results; with
+        // no progress yet, fail the whole request so the caller sees the code.
+        macro_rules! fatal_stop {
+            ($code:expr, $msg:expr) => {{
+                let msg = $msg;
+                if out.is_empty() && missing.is_empty() {
+                    return GraphqlOutcome::Fatal($code, msg);
+                }
+                return GraphqlOutcome::Done {
+                    repos: out, not_found: missing, fill: Vec::new(), stopped: Some(msg),
+                };
+            }};
         }
+        let timeout = match remaining_timeout(deadline) {
+            Ok(t) => t,
+            Err(_) => chunk_failed!(),
+        };
         let mut query = String::from("query {");
         for (i, name) in chunk.iter().enumerate() {
             let Some((owner, repo)) = name.split_once('/') else {
@@ -1421,6 +1786,9 @@ fn enrich_graphql(names: &[String], token: &str) -> GraphqlOutcome {
         let agent = agent();
         let mut resp = match agent
             .post("https://api.github.com/graphql")
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
             .header("User-Agent", concat!("StarBox/", env!("CARGO_PKG_VERSION")))
             .header("Authorization", &format!("Bearer {}", token.trim()))
             .send_json(json!({"query": query}))
@@ -1430,15 +1798,12 @@ fn enrich_graphql(names: &[String], token: &str) -> GraphqlOutcome {
         };
         let code = resp.status().as_u16();
         if code == 401 {
-            return GraphqlOutcome::Fatal(401,
-                "GitHub rejected that token. It may be expired. Paste a new one in the sidebar under GitHub Token, or clear it to go tokenless.".into());
+            fatal_stop!(401,
+                "GitHub rejected that token. It may be expired. Paste a new one in the sidebar under GitHub Token, or clear it to go tokenless.".to_string());
         }
         if code == 403 || code == 429 {
             let msg = github_error_message(&mut resp, code);
-            if msg.to_lowercase().contains("rate limit") {
-                return GraphqlOutcome::Fatal(code, msg);
-            }
-            chunk_failed!();
+            fatal_stop!(code, msg);
         }
         if code != 200 {
             chunk_failed!();
@@ -1453,12 +1818,11 @@ fn enrich_graphql(names: &[String], token: &str) -> GraphqlOutcome {
                 let kind = e.get("type").and_then(|t| t.as_str()).unwrap_or("");
                 let msg = e.get("message").and_then(|m| m.as_str()).unwrap_or("");
                 if kind == "RATE_LIMITED" || msg.to_lowercase().contains("rate limit") {
-                    return GraphqlOutcome::Fatal(403,
-                        format!("GitHub API rate limit hit. {msg}"));
+                    fatal_stop!(403, format!("GitHub API rate limit hit. {msg}"));
                 }
                 if msg.contains("Bad credentials") {
-                    return GraphqlOutcome::Fatal(401,
-                        "GitHub rejected that token. It may be expired. Paste a new one in the sidebar under GitHub Token, or clear it to go tokenless.".into());
+                    fatal_stop!(401,
+                        "GitHub rejected that token. It may be expired. Paste a new one in the sidebar under GitHub Token, or clear it to go tokenless.".to_string());
                 }
             }
         }
@@ -1501,10 +1865,18 @@ fn enrich_graphql(names: &[String], token: &str) -> GraphqlOutcome {
                 },
                 "topics": topics,
             });
+            // Cache the normalized repo so later REST lookups and repeated
+            // enrich calls can skip GitHub.
+            if let Some(full) = rest.get("full_name").and_then(|v| v.as_str()) {
+                if !full.is_empty() {
+                    let key = etag_key(&format!("repo:{}", full.to_lowercase()), Some(token));
+                    store(cache, key, rest.clone());
+                }
+            }
             out.push(to_repo(&rest, None));
         }
     }
-    GraphqlOutcome::Done { repos: out, not_found: missing, fill }
+    GraphqlOutcome::Done { repos: out, not_found: missing, fill, stopped: None }
 }
 
 /// Which requested names to report as not found after a GraphQL enrich.
@@ -1526,7 +1898,7 @@ fn graphql_not_found(requested: &[String], found: &[String], null_aliases: &[Str
 }
 
 /// POST /api/releases {"repos": ["owner/repo", ...]} — latest release per repo.
-fn releases(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
+fn releases(body: &str, token: Option<&str>, deadline: Instant) -> Result<Value, (u16, String)> {
     let parsed: Value = serde_json::from_str(body)
         .map_err(|_| (400, "Send JSON like {\"repos\": [\"owner/repo\", ...]}".to_string()))?;
     let raw_count = parsed.get("repos").and_then(|v| v.as_array())
@@ -1542,31 +1914,53 @@ fn releases(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
     let truncated = all_names.len().saturating_sub(80);
     let names: Vec<String> = all_names.into_iter().take(80).collect();
     let mut out: Vec<Value> = Vec::new();
+    let mut stopped: Option<(u16, String)> = None;
+    let error_entry = |name: &str, code: u16, msg: &str| json!({
+        "repo": name, "tag": "", "published_at": "", "error": msg, "code": code
+    });
     for chunk in names.chunks(8) {
-        let results: Vec<Value> = std::thread::scope(|scope| {
+        if let Some((code, msg)) = &stopped {
+            for name in chunk { out.push(error_entry(name, *code, msg)); }
+            continue;
+        }
+        if Instant::now() >= deadline {
+            stopped = Some((504, DEADLINE_MSG.to_string()));
+            for name in chunk { out.push(error_entry(name, 504, DEADLINE_MSG)); }
+            continue;
+        }
+        let results: Vec<(String, Result<Value, (u16, String)>)> = std::thread::scope(|scope| {
             let handles: Vec<_> = chunk.iter().map(|name| {
                 scope.spawn(move || {
                     let url = format!("https://api.github.com/repos/{name}/releases/latest");
-                    match github_get(&url, token, false) {
-                        Ok(v) => json!({
-                            "repo": name,
-                            "tag": v.get("tag_name").and_then(|t| t.as_str()).unwrap_or(""),
-                            "name": v.get("name").and_then(|t| t.as_str()).unwrap_or(""),
-                            "published_at": v.get("published_at").and_then(|t| t.as_str()).unwrap_or(""),
-                            "url": v.get("html_url").and_then(|t| t.as_str()).unwrap_or(""),
-                        }),
-                        // 404 = no releases yet (normal, silent). Anything
-                        // else is surfaced so the UI can toast once instead
-                        // of the inbox silently going stale.
-                        Err((404, _)) => json!({"repo": name, "tag": "", "published_at": ""}),
-                        Err((code, msg)) => json!({"repo": name, "tag": "",
-                            "published_at": "", "error": msg, "code": code}),
-                    }
+                    github_get(&url, token, false, Some(deadline))
                 })
             }).collect();
-            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+            handles.into_iter().zip(chunk.iter().cloned())
+                .map(|(h, name)| (name, h.join().unwrap_or_else(|_| Err((500, "fetch crashed".to_string())))))
+                .collect()
         });
-        out.extend(results);
+        for (name, result) in results {
+            match result {
+                Ok(v) => out.push(json!({
+                    "repo": name,
+                    "tag": v.get("tag_name").and_then(|t| t.as_str()).unwrap_or(""),
+                    "name": v.get("name").and_then(|t| t.as_str()).unwrap_or(""),
+                    "published_at": v.get("published_at").and_then(|t| t.as_str()).unwrap_or(""),
+                    "url": v.get("html_url").and_then(|t| t.as_str()).unwrap_or(""),
+                })),
+                // 404 = no releases yet (normal, silent). Anything else is
+                // surfaced so the UI can toast once instead of the inbox
+                // silently going stale.
+                Err((404, _)) => out.push(json!({"repo": name, "tag": "", "published_at": ""})),
+                Err((code, msg)) => {
+                    out.push(error_entry(&name, code, &msg));
+                    // Stop before the next batch on auth/rate-limit answers.
+                    if fatal_github_status(code, &msg) && stopped.is_none() {
+                        stopped = Some((code, msg));
+                    }
+                }
+            }
+        }
     }
     Ok(json!({"releases": out, "invalid": invalid, "truncated": truncated}))
 }
@@ -1619,24 +2013,33 @@ fn export_file(body: &str) -> Result<Value, (u16, String)> {
 
 /// Returns (data, per-alias errors). Partial data + errors is normal
 /// GraphQL; callers count per-alias instead of assuming whole-batch success.
-fn graphql(token: &str, query: &str, variables: Value)
-    -> Result<(Value, Vec<(String, String)>), String> {
+/// The error bool marks fatal auth/rate-limit answers that should stop loops.
+fn graphql(token: &str, query: &str, variables: Value, deadline: Instant)
+    -> Result<(Value, Vec<(String, String)>), (bool, String)> {
+    let timeout = remaining_timeout(deadline).map_err(|(_, msg)| (true, msg))?;
     let agent = agent();
     let mut resp = agent
         .post("https://api.github.com/graphql")
+        .config()
+        .timeout_global(Some(timeout))
+        .build()
         .header("User-Agent", concat!("StarBox/", env!("CARGO_PKG_VERSION")))
         .header("Authorization", &format!("Bearer {}", token.trim()))
         .send_json(json!({"query": query, "variables": variables}))
-        .map_err(|e| format!("Could not reach api.github.com: {e}"))?;
+        .map_err(|e| {
+            if Instant::now() >= deadline {
+                (true, DEADLINE_MSG.to_string())
+            } else {
+                (false, format!("Could not reach api.github.com: {e}"))
+            }
+        })?;
     let code = resp.status().as_u16();
-    let body: Value = read_json_capped(&mut resp, MAX_JSON_BYTES)
-        .map_err(|_| "GitHub sent something unreadable.".to_string())?;
     if code != 200 {
-        let msg = body.get("message").and_then(|m| m.as_str())
-            .map(|m| format!("GitHub: {m} (HTTP {code})"))
-            .unwrap_or_else(|| format!("GitHub API error {code}."));
-        return Err(msg);
+        let msg = github_error_message(&mut resp, code);
+        return Err((matches!(code, 401 | 403 | 429), msg));
     }
+    let body: Value = read_json_capped(&mut resp, MAX_JSON_BYTES)
+        .map_err(|_| (false, "GitHub sent something unreadable.".to_string()))?;
     let errors: Vec<(String, String)> = body.get("errors").and_then(|e| e.as_array())
         .map(|arr| arr.iter().map(|e| {
             let alias = e.pointer("/path/0").and_then(|p| p.as_str()).unwrap_or("").to_string();
@@ -1648,7 +2051,7 @@ fn graphql(token: &str, query: &str, variables: Value)
         return Ok((data.clone(), errors));
     }
     if let Some((_, msg)) = errors.first() {
-        return Err(msg.clone());
+        return Err((fatal_github_message(msg), msg.clone()));
     }
     Ok((json!({}), errors))
 }
@@ -1671,29 +2074,35 @@ fn star_write_names(body: &str) -> Result<(Vec<String>, usize), (u16, String)> {
 
 /// POST /api/unstar {"repos": ["owner/repo", ...]} — needs a classic token
 /// with `public_repo` (star-write) scope.
-fn unstar(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
-    write_stars(body, token, false)
+fn unstar(body: &str, token: Option<&str>, deadline: Instant) -> Result<Value, (u16, String)> {
+    write_stars(body, token, false, deadline)
 }
 
 /// POST /api/restar {"repos": ["owner/repo", ...]} — Undo for Unstar:
 /// stars the repos on GitHub again. Needs the same token scope as unstar.
-fn restar(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
-    write_stars(body, token, true)
+fn restar(body: &str, token: Option<&str>, deadline: Instant) -> Result<Value, (u16, String)> {
+    write_stars(body, token, true, deadline)
 }
 
 /// Send one star write for `url`: PUT to star, DELETE to unstar.
-fn send_star_write(agent: &ureq::Agent, url: &str, token: &str, star: bool)
+fn send_star_write(agent: &ureq::Agent, url: &str, token: &str, star: bool, timeout: Duration)
     -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
     let ua = concat!("StarBox/", env!("CARGO_PKG_VERSION"));
     let auth = format!("Bearer {}", token.trim());
     if star {
         agent.put(url)
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
             .header("User-Agent", ua)
             .header("Authorization", &auth)
             .header("Accept", "application/vnd.github+json")
             .send_empty()
     } else {
         agent.delete(url)
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
             .header("User-Agent", ua)
             .header("Authorization", &auth)
             .header("Accept", "application/vnd.github+json")
@@ -1701,10 +2110,12 @@ fn send_star_write(agent: &ureq::Agent, url: &str, token: &str, star: bool)
     }
 }
 
+enum StarWriteResult { Done, Failed { fatal: bool, msg: String } }
+
 /// Star (`star = true`, PUT) or unstar (`star = false`, DELETE) each repo for
 /// the signed-in user. GitHub answers 204 on success. Chunks of 8 run in
 /// parallel, so a bulk Undo stays quick without tripping GitHub's burst limits.
-fn write_stars(body: &str, token: Option<&str>, star: bool) -> Result<Value, (u16, String)> {
+fn write_stars(body: &str, token: Option<&str>, star: bool, deadline: Instant) -> Result<Value, (u16, String)> {
     let token = token.ok_or((401, if star {
         "Undoing an Unstar needs a classic GitHub token with the public_repo box ticked. Add one under GitHub Token in the sidebar.".to_string()
     } else {
@@ -1713,24 +2124,50 @@ fn write_stars(body: &str, token: Option<&str>, star: bool) -> Result<Value, (u1
     let (names, truncated) = star_write_names(body)?;
     let mut done = 0usize;
     let mut errors: Vec<Value> = Vec::new();
+    let mut stopped: Option<String> = None;
     for chunk in names.chunks(8) {
-        let results: Vec<Result<(), Value>> = std::thread::scope(|scope| {
+        if let Some(msg) = &stopped {
+            for name in chunk { errors.push(json!({"input": name, "error": msg})); }
+            continue;
+        }
+        if Instant::now() >= deadline {
+            stopped = Some(DEADLINE_MSG.to_string());
+            for name in chunk { errors.push(json!({"input": name, "error": DEADLINE_MSG})); }
+            continue;
+        }
+        let results: Vec<StarWriteResult> = std::thread::scope(|scope| {
             let handles: Vec<_> = chunk.iter().map(|name| {
                 scope.spawn(move || {
+                    let timeout = match remaining_timeout(deadline) {
+                        Ok(t) => t,
+                        Err((_, msg)) => return StarWriteResult::Failed { fatal: false, msg },
+                    };
                     let agent = agent();
                     let url = format!("https://api.github.com/user/starred/{name}");
-                    match send_star_write(&agent, &url, token, star) {
-                        Ok(resp) if resp.status().as_u16() == 204 => Ok(()),
-                        Ok(resp) => Err(json!({"input": name,
-                            "error": format!("GitHub API error {}. Token may lack star-write scope.", resp.status().as_u16())})),
-                        Err(e) => Err(json!({"input": name, "error": e.to_string()})),
+                    match send_star_write(&agent, &url, token, star, timeout) {
+                        Ok(resp) if resp.status().as_u16() == 204 => StarWriteResult::Done,
+                        Ok(resp) => {
+                            let code = resp.status().as_u16();
+                            StarWriteResult::Failed {
+                                fatal: matches!(code, 401 | 403 | 429),
+                                msg: format!("GitHub API error {code}. Token may lack star-write scope."),
+                            }
+                        }
+                        Err(e) => StarWriteResult::Failed { fatal: false, msg: e.to_string() },
                     }
                 })
             }).collect();
-            handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(json!({"input":"?","error":"crashed"})))).collect()
+            handles.into_iter().map(|h| h.join().unwrap_or_else(|_|
+                StarWriteResult::Failed { fatal: false, msg: "crashed".to_string() })).collect()
         });
-        for r in results {
-            match r { Ok(()) => done += 1, Err(e) => errors.push(e) }
+        for (name, result) in chunk.iter().zip(results) {
+            match result {
+                StarWriteResult::Done => done += 1,
+                StarWriteResult::Failed { fatal, msg } => {
+                    if fatal && stopped.is_none() { stopped = Some(msg.clone()); }
+                    errors.push(json!({"input": name, "error": msg}));
+                }
+            }
         }
     }
     if star {
@@ -1745,7 +2182,7 @@ fn write_stars(body: &str, token: Option<&str>, star: bool) -> Result<Value, (u1
 /// updateUserListsForItem replaces an item's entire list membership, so a
 /// synced repo ends up in exactly its StarBox category list. Needs a token
 /// with `user` scope. Lists cap at 32 per user on GitHub's side.
-fn lists_sync(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
+fn lists_sync(body: &str, token: Option<&str>, deadline: Instant) -> Result<Value, (u16, String)> {
     let token = token.ok_or((401,
         "GitHub Lists sync needs a classic GitHub token with the user box ticked. Add one under GitHub Token in the sidebar.".to_string()))?;
     let parsed: Value = serde_json::from_str(body)
@@ -1769,10 +2206,13 @@ fn lists_sync(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
 
     // Existing lists.
     let (data, list_errors) = graphql(token,
-        "query { viewer { lists(first: 100) { nodes { id name } } } }", json!({}))
-        .map_err(|e| (502, e))?;
+        "query { viewer { lists(first: 100) { nodes { id name } } } }", json!({}), deadline)
+        .map_err(|(_, e)| (502, e))?;
     if !list_errors.is_empty() && data.pointer("/viewer/lists/nodes").is_none() {
         return Err((502, format!("Reading your GitHub Lists failed: {}", list_errors[0].1)));
+    }
+    if let Some((_, msg)) = list_errors.iter().find(|(_, m)| fatal_github_message(m)) {
+        return Err((403, msg.clone()));
     }
     let mut list_ids: HashMap<String, String> = HashMap::new();
     if let Some(nodes) = data.pointer("/viewer/lists/nodes").and_then(|v| v.as_array()) {
@@ -1793,9 +2233,16 @@ fn lists_sync(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
     };
     for cat in &cats {
         if list_ids.contains_key(&cat.to_lowercase()) { continue; }
-        let (data, _) = graphql(token,
+        if Instant::now() >= deadline {
+            return Err((504, format!("Stopped after 2 minutes while creating list {cat} — run Sync Lists again to continue.")));
+        }
+        let (data, gql_errors) = graphql(token,
             "mutation($name: String!) { createUserList(input: {name: $name, description: \"Organized by StarBox\", isPrivate: true}) { list { id } } }",
-            json!({"name": cat})).map_err(|e| (502, format!("Creating list {cat}: {e}")))?;
+            json!({"name": cat}), deadline)
+            .map_err(|(_, e)| (502, format!("Creating list {cat}: {e}")))?;
+        if let Some((_, msg)) = gql_errors.iter().find(|(_, m)| fatal_github_message(m)) {
+            return Err((403, format!("Creating list {cat}: {msg}")));
+        }
         let id = data.pointer("/createUserList/list/id").and_then(|v| v.as_str())
             .ok_or((502, format!("Creating list {cat}: no id returned")))?;
         list_ids.insert(cat.to_lowercase(), id.to_string());
@@ -1805,9 +2252,8 @@ fn lists_sync(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
     // Repo node IDs in batches, then aliased membership mutations.
     let mut synced = 0usize;
     let mut errors: Vec<Value> = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(120);
     for chunk in items.chunks(20) {
-        if Instant::now() > deadline {
+        if Instant::now() >= deadline {
             errors.push(json!({"error": "Stopped after 2 minutes — run Sync Lists again to continue."}));
             break;
         }
@@ -1817,9 +2263,19 @@ fn lists_sync(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
             query.push_str(&format!(" r{i}: repository(owner: {owner:?}, name: {name:?}) {{ id }}"));
         }
         query.push('}');
-        let data = match graphql(token, &query, json!({})) {
-            Ok((d, _)) => d,
-            Err(e) => { errors.push(json!({"error": e})); continue; }
+        let data = match graphql(token, &query, json!({}), deadline) {
+            Ok((d, gql_errors)) => {
+                if let Some((_, msg)) = gql_errors.iter().find(|(_, m)| fatal_github_message(m)) {
+                    errors.push(json!({"error": msg}));
+                    break;
+                }
+                d
+            }
+            Err((fatal, e)) => {
+                errors.push(json!({"error": e}));
+                if fatal { break; }
+                continue;
+            }
         };
         let mut mutation = String::from("mutation {");
         let mut count = 0usize;
@@ -1835,7 +2291,8 @@ fn lists_sync(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
         }
         mutation.push('}');
         if count == 0 { continue; }
-        match graphql(token, &mutation, json!({})) {
+        let mut fatal_error = false;
+        match graphql(token, &mutation, json!({}), deadline) {
             Ok((data, gql_errors)) => {
                 // Count per-alias: a partially failed chunk must not
                 // overcount synced repos.
@@ -1847,16 +2304,26 @@ fn lists_sync(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
                         errors.push(json!({"input": repo, "error": msg}));
                     }
                 }
+                if let Some((_, msg)) = gql_errors.iter().find(|(_, m)| fatal_github_message(m)) {
+                    errors.push(json!({"error": msg}));
+                    fatal_error = true;
+                }
             }
-            Err(e) => errors.push(json!({"error": e})),
+            Err((fatal, e)) => {
+                errors.push(json!({"error": e}));
+                fatal_error = fatal;
+            }
         }
-        std::thread::sleep(Duration::from_millis(300));
+        if fatal_error { break; }
+        if Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(300));
+        }
     }
     Ok(json!({"synced": synced, "created_lists": created, "errors": errors, "truncated": truncated}))
 }
 
 /// POST /api/enrich {"repos": ["owner/repo", "https://github.com/owner/repo", ...]}
-fn enrich(body: &str, token: Option<&str>, cache: &Cache) -> Result<Value, (u16, String)> {
+fn enrich(body: &str, token: Option<&str>, cache: &Cache, deadline: Instant) -> Result<Value, (u16, String)> {
     let parsed: Value = serde_json::from_str(body)
         .map_err(|_| (400, "Send JSON like {\"repos\": [\"owner/repo\", ...]}".to_string()))?;
     let raw: Vec<String> = parsed
@@ -1892,37 +2359,60 @@ fn enrich(body: &str, token: Option<&str>, cache: &Cache) -> Result<Value, (u16,
         return Err((400, format!("That's {} repos — the list limit is {MAX_LIST_REPOS} at a time.", names.len())));
     }
 
-    // With a token, GraphQL fetches ~50 repos per request. Auth/rate
-    // failures fail fast (REST would repeat them per-repo); a partial
-    // GraphQL result is kept and only the unreached names go to REST.
+    // With a token, GraphQL fetches ~50 repos per request. Cached repos are
+    // reused first; auth/rate failures fail fast (REST would repeat them
+    // per-repo); a partial GraphQL result is kept and only unreached names go
+    // to REST.
     let mut repos: Vec<Repo> = Vec::new();
-    let mut rest_names: Vec<String> = names.clone();
+    let mut gql_stopped: Option<String> = None;
+    let rest_names: Vec<String>;
     if let Some(t) = token {
         if names.len() > 8 {
-            match enrich_graphql(&names, t) {
-                GraphqlOutcome::Fatal(code, msg) => return Err((code, msg)),
-                GraphqlOutcome::Done { repos: got, not_found, fill } => {
-                    let found: Vec<String> = got.iter()
-                        .map(|r| r.full_name.clone()).collect();
-                    for n in graphql_not_found(&names, &found, &not_found) {
-                        if errors.len() < 50 {
-                            errors.push(json!({"input": n, "error": "Not found on GitHub"}));
+            let mut gql_names: Vec<String> = Vec::new();
+            for name in &names {
+                let key = etag_key(&format!("repo:{}", name.to_lowercase()), Some(t));
+                if let Some(v) = cached(cache, &key) {
+                    repos.push(to_repo(&v, None));
+                } else {
+                    gql_names.push(name.clone());
+                }
+            }
+            if gql_names.len() > 8 {
+                match enrich_graphql(&gql_names, t, deadline, cache) {
+                    GraphqlOutcome::Fatal(code, msg) => return Err((code, msg)),
+                    GraphqlOutcome::Done { repos: got, not_found, fill, stopped } => {
+                        let found: Vec<String> = got.iter()
+                            .map(|r| r.full_name.clone()).collect();
+                        for n in graphql_not_found(&gql_names, &found, &not_found) {
+                            if errors.len() < 50 {
+                                errors.push(json!({"input": n, "error": "Not found on GitHub"}));
+                            }
+                        }
+                        repos.extend(got);
+                        if let Some(msg) = stopped {
+                            gql_stopped = Some(msg);
+                            rest_names = Vec::new();
+                        } else {
+                            rest_names = fill;
                         }
                     }
-                    repos = got;
-                    rest_names = fill;
+                    GraphqlOutcome::Unavailable => { rest_names = gql_names; }
                 }
-                GraphqlOutcome::Unavailable => {}
+            } else {
+                rest_names = gql_names;
             }
+        } else {
+            rest_names = names.clone();
         }
+    } else {
+        rest_names = names.clone();
     }
 
     // Fetch in parallel batches; cache each repo for an hour. Stop early on
-    // rate limits (hammering on triggers secondary limits) and cap total time.
-    let started = Instant::now();
-    let mut stopped: Option<String> = None;
+    // rate limits/auth failures and honor the shared request deadline.
+    let mut stopped: Option<String> = gql_stopped;
     for chunk in rest_names.chunks(8) {
-        if started.elapsed() > Duration::from_secs(120) {
+        if Instant::now() >= deadline {
             stopped = Some("Stopped after 2 minutes — showing what finished. Run it again for the rest (finished repos are cached).".into());
             break;
         }
@@ -1936,10 +2426,11 @@ fn enrich(body: &str, token: Option<&str>, cache: &Cache) -> Result<Value, (u16,
                             return Ok(to_repo(&v, None));
                         }
                         let url = format!("https://api.github.com/repos/{name}");
-                        match github_get(&url, token, false) {
+                        match github_get(&url, token, false, Some(deadline)) {
                             Ok(v) => {
-                                store(cache, key, v.clone());
-                                Ok(to_repo(&v, None))
+                                let repo = to_repo(&v, None);
+                                store(cache, key, v);
+                                Ok(repo)
                             }
                             Err((code, msg)) => Err((code, json!({"input": name, "error": msg}))),
                         }
@@ -1948,20 +2439,14 @@ fn enrich(body: &str, token: Option<&str>, cache: &Cache) -> Result<Value, (u16,
                 .collect();
             handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err((500, json!({"input": "?", "error": "fetch crashed"}))))).collect()
         });
-        let mut rate_limited = false;
-        let mut auth_failed = false;
+        let mut stop: Option<(u16, String)> = None;
         for r in results {
             match r {
                 Ok(repo) => repos.push(repo),
                 Err((code, e)) => {
-                    if code == 401 {
-                        auth_failed = true;
-                    }
-                    if (code == 403 || code == 429)
-                        && e.get("error").and_then(|m| m.as_str())
-                            .map(|m| m.contains("rate limit")).unwrap_or(false)
-                    {
-                        rate_limited = true;
+                    let msg = e.get("error").and_then(|m| m.as_str()).unwrap_or("").to_string();
+                    if matches!(code, 401 | 403 | 429) && stop.is_none() {
+                        stop = Some((code, msg));
                     }
                     if errors.len() < 50 {
                         errors.push(e);
@@ -1969,14 +2454,17 @@ fn enrich(body: &str, token: Option<&str>, cache: &Cache) -> Result<Value, (u16,
                 }
             }
         }
-        if auth_failed && repos.is_empty() {
-            return Err((401, "GitHub rejected that token. Check it, or clear it and go tokenless.".into()));
-        }
-        if rate_limited || auth_failed {
-            stopped = Some(if auth_failed {
+        if let Some((code, msg)) = stop {
+            if code == 401 && repos.is_empty() {
+                return Err((401, "GitHub rejected that token. Check it, or clear it and go tokenless.".into()));
+            }
+            let lower = msg.to_ascii_lowercase();
+            stopped = Some(if code == 401 {
                 "GitHub rejected that token mid-list — showing what finished.".into()
-            } else {
+            } else if code == 429 || lower.contains("rate limit") || lower.contains("abuse") || lower.contains("retry in") {
                 "GitHub rate limit hit mid-list — showing what finished. Add a token or wait for the reset, then run it again (finished repos are cached).".into()
+            } else {
+                format!("GitHub refused requests mid-list (HTTP {code}) — showing what finished.")
             });
             break;
         }
@@ -2429,8 +2917,9 @@ fn html_response(body: &str) -> Response<std::io::Cursor<Vec<u8>>> {
         .with_header(Header::from_bytes(&b"Content-Type"[..], &b"text/html; charset=utf-8"[..]).unwrap())
         .with_header(Header::from_bytes(&b"Cache-Control"[..], &b"no-store"[..]).unwrap())
         .with_header(Header::from_bytes(&b"X-Content-Type-Options"[..], &b"nosniff"[..]).unwrap())
+        .with_header(Header::from_bytes(&b"X-Frame-Options"[..], &b"DENY"[..]).unwrap())
         .with_header(Header::from_bytes(&b"Content-Security-Policy"[..],
-            &b"default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'"[..]).unwrap())
+            &b"default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"[..]).unwrap())
 }
 
 fn svg_response(body: &str) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -3440,11 +3929,116 @@ mod tests {
         let (names, truncated) = star_write_names(&capped).unwrap();
         assert_eq!((names.len(), truncated), (200, 5));
         // Unstar and its Undo both refuse to run without a UI token.
-        assert!(unstar(body, None).unwrap_err().1.contains("Unstarring needs"));
-        let (code, msg) = restar(body, None).unwrap_err();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        assert!(unstar(body, None, deadline).unwrap_err().1.contains("Unstarring needs"));
+        let (code, msg) = restar(body, None, deadline).unwrap_err();
         assert_eq!(code, 401);
         assert!(msg.contains("Undoing an Unstar needs"));
-        assert_eq!(restar("not json", Some("token")).unwrap_err().0, 400);
+        assert_eq!(restar("not json", Some("token"), deadline).unwrap_err().0, 400);
+    }
+
+    #[test]
+    fn etag_cache_budget_and_file_cap() {
+        let mut map = HashMap::new();
+        etag_put_limited(&mut map, "a".into(), "e1".into(), json!({"x": 1}), None, 2, 1000);
+        map.get_mut("a").unwrap().used = Instant::now() - Duration::from_secs(3);
+        etag_put_limited(&mut map, "b".into(), "e2".into(), json!({"x": 2}), Some(7), 2, 1000);
+        map.get_mut("b").unwrap().used = Instant::now() - Duration::from_secs(2);
+        etag_put_limited(&mut map, "c".into(), "e3".into(), json!({"x": 3}), None, 2, 1000);
+        assert!(!map.contains_key("a"));
+        assert_eq!(map.len(), 2);
+        assert_eq!(map["b"].last_page, Some(7));
+        // Byte budget evicts expired/oldest entries instead of clearing all.
+        let mut bytes_map = HashMap::new();
+        let one = json!({"x": 1});
+        let unit = json_size(&one);
+        etag_put_limited(&mut bytes_map, "a".into(), "e1".into(), one.clone(), None, 10, unit * 2);
+        bytes_map.get_mut("a").unwrap().used = Instant::now() - Duration::from_secs(5);
+        etag_put_limited(&mut bytes_map, "b".into(), "e2".into(), one.clone(), None, 10, unit * 2);
+        bytes_map.get_mut("b").unwrap().used = Instant::now() - Duration::from_secs(4);
+        etag_put_limited(&mut bytes_map, "c".into(), "e3".into(), one.clone(), None, 10, unit * 2);
+        assert!(!bytes_map.contains_key("a"));
+        assert!(bytes_map.contains_key("b") && bytes_map.contains_key("c"));
+        // Oversized entries are rejected without evicting existing entries.
+        etag_put_limited(&mut bytes_map, "big".into(), "e4".into(),
+            json!({"x": "long".repeat(50)}), None, 10, unit * 2);
+        assert!(!bytes_map.contains_key("big"));
+        assert_eq!(bytes_map.len(), 2);
+        // Loading parses bounded files and skips entries beyond the budget.
+        let loaded = load_etag_cache_from(
+            r#"{"k":{"etag":"e","body":{"a":1},"last":2}}"#);
+        assert_eq!(loaded["k"].last_page, Some(2));
+        assert_eq!(loaded["k"].etag, "e");
+        let dir = temp_dir("cachecap");
+        let path = dir.join("cache.json");
+        std::fs::write(&path, "0123456789").unwrap();
+        assert_eq!(read_limited_text(&path, 10).as_deref(), Some("0123456789"));
+        assert!(read_limited_text(&path, 9).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fatal_status_and_deadline_helpers() {
+        assert!(fatal_github_status(401, ""));
+        assert!(fatal_github_status(429, "slow down"));
+        assert!(fatal_github_status(403, "GitHub API rate limit hit"));
+        assert!(fatal_github_status(403, "GitHub: Resource not accessible"));
+        assert!(!fatal_github_status(404, ""));
+        assert!(!fatal_github_status(500, ""));
+        assert!(fatal_github_message("Bad credentials"));
+        assert!(fatal_github_message("API rate limit exceeded"));
+        assert!(!fatal_github_message("Could not resolve to a Repository"));
+        let timeout = remaining_timeout(Instant::now() + Duration::from_secs(120)).unwrap();
+        assert!(timeout <= CALL_TIMEOUT);
+        let past = Instant::now() - Duration::from_millis(1);
+        assert_eq!(remaining_timeout(past).unwrap_err().0, 504);
+    }
+
+    #[test]
+    fn single_flight_wakes_waiters_and_cleans_up() {
+        let key = format!("flight-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .unwrap().as_nanos());
+        let flight = Arc::new(Flight { result: Mutex::new(None), ready: Condvar::new() });
+        flights().lock().unwrap().insert(key.clone(), Arc::clone(&flight));
+        let waiting_on = Arc::clone(&flight);
+        let waiter = std::thread::spawn(move || {
+            let mut guard = waiting_on.result.lock().unwrap();
+            loop {
+                if let Some(result) = guard.clone() { return result; }
+                guard = waiting_on.ready.wait(guard).unwrap();
+            }
+        });
+        let leader = FlightLeader { key: key.clone(), flight, finished: false };
+        leader.complete(Ok((json!({"ok": true}), Some(3)))).unwrap();
+        let got = waiter.join().unwrap().unwrap();
+        assert_eq!(got.0["ok"], true);
+        assert_eq!(got.1, Some(3));
+        assert!(!flights().lock().unwrap().contains_key(&key));
+    }
+
+    #[test]
+    fn single_flight_drop_wakes_waiters_with_error() {
+        let key = format!("flight-drop-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .unwrap().as_nanos());
+        let flight = Arc::new(Flight { result: Mutex::new(None), ready: Condvar::new() });
+        flights().lock().unwrap().insert(key.clone(), Arc::clone(&flight));
+        let waiting_on = Arc::clone(&flight);
+        let waiter = std::thread::spawn(move || {
+            let mut guard = waiting_on.result.lock().unwrap();
+            loop {
+                if let Some(result) = guard.clone() { return result; }
+                guard = waiting_on.ready.wait(guard).unwrap();
+            }
+        });
+        {
+            // Dropped without complete(), as when the leader unwinds.
+            let _leader = FlightLeader { key: key.clone(), flight, finished: false };
+        }
+        let err = waiter.join().unwrap().unwrap_err();
+        assert_eq!(err.0, 500);
+        assert!(!flights().lock().unwrap().contains_key(&key));
     }
 
     #[test]
@@ -3481,5 +4075,67 @@ mod tests {
                     json!({"results":{"extensions":[{"theme":{}}]}}), json!({})] {
             assert_eq!(theme_link_from_body(&bad).unwrap_err().0, 404, "{bad}");
         }
+    }
+
+    #[test]
+    fn api_token_shape_and_compare() {
+        let token = new_api_token().unwrap();
+        assert_eq!(token.len(), 64);
+        assert!(token.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        assert_ne!(token, new_api_token().unwrap());
+        assert!(api_token_matches(Some(&token), &token));
+        assert!(!api_token_matches(None, &token));
+        assert!(!api_token_matches(Some(""), &token));
+        assert!(!api_token_matches(Some(&token[..63]), &token));
+        let mut wrong = token.clone().into_bytes();
+        wrong[0] = if wrong[0] == b'0' { b'1' } else { b'0' };
+        assert!(!api_token_matches(Some(std::str::from_utf8(&wrong).unwrap()), &token));
+    }
+
+    #[test]
+    fn host_and_origin_match_bound_port() {
+        assert!(host_allowed("127.0.0.1:7878", 7878));
+        assert!(host_allowed("LOCALHOST:7878", 7878));
+        assert!(host_allowed("[::1]:7878", 7878));
+        assert!(host_allowed(" localhost:7878 ", 7878));
+        assert!(!host_allowed("127.0.0.1:7879", 7878));
+        assert!(!host_allowed("127.0.0.1", 7878));
+        assert!(!host_allowed("localhost.evil:7878", 7878));
+        assert!(!host_allowed("localhost:7878.evil", 7878));
+        assert!(!host_allowed("127.0.0.1:7878/path", 7878));
+        assert!(!host_allowed("localhost:+7878", 7878));
+        assert!(!host_allowed("localhost:07878", 7878));
+        assert!(!host_allowed("", 7878));
+        assert!(host_allowed("127.0.0.1", 80));
+        assert!(host_allowed("localhost:80", 80));
+        assert!(host_allowed("[::1]:80", 80));
+        assert!(!host_allowed("localhost:81", 80));
+
+        assert!(origin_allowed(None, 7878));
+        assert!(origin_allowed(Some("http://127.0.0.1:7878"), 7878));
+        assert!(origin_allowed(Some("http://localhost:7878"), 7878));
+        assert!(origin_allowed(Some("HTTP://[::1]:7878"), 7878));
+        assert!(origin_allowed(Some("http://localhost"), 80));
+        for bad in [
+            "https://127.0.0.1:7878", "http://localhost:7879", "http://127.0.0.1:7878/path",
+            "http://localhost.evil:7878", "null", "", "http://localhost:7878.evil",
+            "http://localhost:7878 http://localhost:7878", "http://user@127.0.0.1:7878",
+        ] {
+            assert!(!origin_allowed(Some(bad), 7878), "{bad}");
+        }
+    }
+
+    #[test]
+    fn html_response_sets_framing_headers() {
+        let resp = html_response("<p>x</p>");
+        let header = |name: &str| resp.headers().iter()
+            .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
+            .map(|h| h.value.as_str().to_string());
+        assert_eq!(header("x-frame-options").as_deref(), Some("DENY"));
+        let csp = header("content-security-policy").unwrap_or_default();
+        assert!(csp.contains("frame-ancestors 'none'"));
+        assert!(csp.contains("base-uri 'none'"));
+        assert!(csp.contains("form-action 'none'"));
+        assert!(csp.contains("script-src 'self' 'unsafe-inline'"));
     }
 }

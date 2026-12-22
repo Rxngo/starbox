@@ -22,9 +22,13 @@ standalone app vs browser version first.
 
 ```bash
 ./build-desktop.sh   # macOS app → desktop/src-tauri/target/release/bundle/
-cargo run --release  # or single binary + browser UI at http://127.0.0.1:7878
+cargo run --release  # browser UI; open the launch link it prints
 ./build-macos.sh     # standalone binary; `universal` for Intel+ARM
 ```
+
+The browser version prints a per-launch launch link that contains a session
+token. Open that link to connect the UI. The local API rejects calls without
+the token.
 
 Needs [Rust](https://rustup.rs) once. Both modes share the same server, UI,
 and `~/.starbox` state. The desktop bundle is unsigned/unnotarized (fine
@@ -95,7 +99,7 @@ used for writes. ETag caching makes repeat refreshes near-free.
 
 ```
 src/main.rs            backend: fetch/enrich, categorization, state, OAuth
-src/lib.rs             exposes serve() for the desktop shell
+src/lib.rs             exposes serve()/serve_with_ready() for the desktop shell
 static/index.html.tmpl the whole UI, embedded in the binary
 static/starbox.svg     the logo, embedded in the binary and served at /logo.svg
 desktop/               Tauri shell around the same server + UI

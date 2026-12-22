@@ -821,6 +821,49 @@
 
 <script>
 const $ = id => document.getElementById(id);
+// Per-launch API token: supplied in the launch link once, then kept for
+// this browser only so /api/* calls can prove they come from this UI.
+const API_TOKEN_KEY = "starbox.apiToken";
+const API_TOKEN = (() => {
+  let token = "";
+  try{
+    const u = new URL(location.href);
+    const supplied = u.searchParams.get("starbox_token");
+    if(supplied){
+      token = supplied;
+      try{ localStorage.setItem(API_TOKEN_KEY, token); }catch(e){}
+      u.searchParams.delete("starbox_token");
+      try{ history.replaceState(null, "", u.pathname + u.search + u.hash); }catch(e){}
+    }else{
+      try{ token = localStorage.getItem(API_TOKEN_KEY) || ""; }catch(e){}
+    }
+  }catch(e){
+    try{ token = localStorage.getItem(API_TOKEN_KEY) || ""; }catch(_){}
+  }
+  return token;
+})();
+let authWarned = false;
+function showAuthHelp(){
+  if(authWarned) return;
+  authWarned = true;
+  const note = $("syncNote");
+  if(note) note.textContent = "Not connected to StarBox — open the launch link printed by StarBox.";
+  toast("This tab is not connected to StarBox. Open the launch link printed by StarBox.", false);
+}
+function apiHeaders(extra){
+  const h = Object.assign({}, extra || {});
+  if(API_TOKEN) h["X-StarBox-Token"] = API_TOKEN;
+  return h;
+}
+async function apiFetch(url, opts){
+  const next = Object.assign({}, opts || {});
+  next.headers = apiHeaders(next.headers);
+  const res = await fetch(url, next);
+  // Only a missing/expired StarBox session triggers the connection notice;
+  // endpoints also return 401 for a rejected GitHub token.
+  if(res.status === 401 && res.headers.get("X-StarBox-Auth") === "required") showAuthHelp();
+  return res;
+}
 // Signature star and the one 14px line-icon set (stroke 1.5–2, currentColor).
 const ICON_STAR = '<svg class="ico star-ico star" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2.5l2.9 6.2 6.8.8-5 4.7 1.3 6.7L12 17.6l-6 3.3 1.3-6.7-5-4.7 6.8-.8z"/></svg>';
 const ICON_ARROW = '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>';
@@ -880,6 +923,11 @@ function store(key, value){
     toast("Browser storage is full — saving to ~/.starbox instead.");
   return ok;
 }
+// View-only metadata (lastViewedAt) stays browser-only and silent: no dirty
+// flag, no server sync, no search-cache drop, and no toast on quota errors.
+function storeView(key, value){
+  try{ localStorage.setItem(key, value); }catch(e){}
+}
 // Persist catalog + notes/tags/status/overrides server-side in
 // ~/.starbox/state.json so they survive browser clears. Token excluded.
 // Browser edits that have not reached the file yet are marked dirty. On load
@@ -905,7 +953,7 @@ async function syncState(){
   syncBusy = true;
   const base = syncBase;
   try{
-    const res = await fetch("/api/state", {method: "POST",
+    const res = await apiFetch("/api/state", {method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({repos, source, overrides, personal, customCats, inbox, collections,
         username: $("username").value.trim(), list: $("repoList").value, base_updated_at: base,
@@ -919,6 +967,8 @@ async function syncState(){
       try{ localStorage.setItem("starbox.updated_at", String(savedAt)); }catch(e){}
       if(!syncTimer) clearDirty();
       $("syncNote").textContent = "Catalog and notes saved to ~/.starbox.";
+    }else if(res.status === 401){
+      // apiFetch already showed the connection guidance.
     }else if(res.status === 409){
       $("syncNote").textContent = "A newer copy exists in ~/.starbox — adopting it.";
       adoptServerState();
@@ -932,7 +982,7 @@ async function adoptServerState(){
   const seq = ++adoptSeq;
   let data;
   try{
-    const res = await fetch("/api/state");
+    const res = await apiFetch("/api/state");
     if(!res.ok) return;
     data = await res.json();
   }catch(e){ return; }
@@ -956,7 +1006,28 @@ async function adoptServerState(){
   repos = (Array.isArray(data.repos) ? data.repos : []).map(normalizeRepo).filter(Boolean);
   source = data.source || "";
   overrides = plainObj(data.overrides);
+  // View-only timestamps live only in this browser; keep the newest ones
+  // when adopting server state instead of wiping them on every reload.
+  const localViewed = {};
+  for(const [k, e] of Object.entries(personal))
+    if(e && Number.isFinite(e.lastViewedAt)) localViewed[k] = e.lastViewedAt;
+  const knownKeys = new Set(), legacyKeys = new Map();
+  for(const r of repos){
+    const k = keyOf(r);
+    knownKeys.add(k); knownKeys.add(r.full_name);
+    if(r.id && r.full_name !== k) legacyKeys.set(r.full_name, k);
+  }
   personal = normalizePersonal(data.personal);
+  for(const [oldKey, at] of Object.entries(localViewed)){
+    const k = legacyKeys.get(oldKey) || oldKey;
+    if(!knownKeys.has(k) && !personal[k]) continue;
+    const cur = personal[k];
+    if(cur){
+      if(!Number.isFinite(cur.lastViewedAt) || at > cur.lastViewedAt) cur.lastViewedAt = at;
+    } else {
+      personal[k] = {status: "", tags: [], note: "", lastViewedAt: at};
+    }
+  }
   if(Array.isArray(data.customCats))
     customCats = data.customCats.filter(c => typeof c === "string" && c && !CATEGORIES.includes(c));
   if(data.username && document.activeElement !== $("username")) $("username").value = data.username;
@@ -1177,7 +1248,7 @@ document.addEventListener("keydown", e => {
   }
 });
 function headers(){
-  const h = {"Content-Type":"application/json"};
+  const h = apiHeaders({"Content-Type":"application/json"});
   const tok = $("token").value.trim();
   if(tok) h["X-GitHub-Token"] = tok;
   return h;
@@ -1233,7 +1304,7 @@ async function load(url, opts, commit){
   else
     $("stats").innerHTML = '<span class="spin"></span>Refreshing from GitHub…';
   try{
-    const res = await fetch(url, opts);
+    const res = await apiFetch(url, opts);
     const data = await res.json();
     if(seq !== loadSeq) return;
     if(!res.ok || data.error) throw new Error(data.error || ("HTTP " + res.status));
@@ -1729,7 +1800,7 @@ async function openDrawer(fullName){
   const existing = persOf(r);
   personal[keyOf(r)] = {...existing, lastViewedAt: Date.now()};
   if(r.id && r.full_name !== keyOf(r)) delete personal[r.full_name];
-  store("starbox.personal", JSON.stringify(personal));
+  storeView("starbox.personal", JSON.stringify(personal));
   const pers = persOf(r), health = healthOf(r);
   const d = $("drawer");
   d.innerHTML =
@@ -1780,15 +1851,21 @@ async function openDrawer(fullName){
   syncModalChrome();
   $("drawerClose").onclick = closeDrawer;
   $("drawerClose").focus({preventScroll: true});
-  let saveTimer = null;
+  let saveTimer = null, drawerEdited = false;
   const save = () => {
-    if(drawerRepo !== r || !$("dNote")) return;
+    if(drawerRepo !== r || !$("dNote") || !drawerEdited) return;
+    drawerEdited = false;
     const entry = {
       status: $("dStatus").value,
       tags: $("dTags").value.split(",").map(s => s.trim()).filter(Boolean),
       note: $("dNote").value.trim(),
       lastViewedAt: (personal[keyOf(r)] || {}).lastViewedAt,
     };
+    const prev = personal[keyOf(r)] || {};
+    const same = (prev.status || "") === entry.status
+      && (prev.note || "") === entry.note
+      && (prev.tags || []).join("\u0000") === entry.tags.join("\u0000");
+    if(same) return; // typed and reverted: nothing to write or sync
     if(entry.status || entry.note || entry.tags.length || entry.lastViewedAt)
       personal[keyOf(r)] = entry;
     else delete personal[keyOf(r)];
@@ -1798,11 +1875,12 @@ async function openDrawer(fullName){
   };
   flushDrawerSave = () => { clearTimeout(saveTimer); if($("dNote")) save(); };
   ["dStatus","dTags","dNote"].forEach(id => $(id).addEventListener("input", () => {
+    drawerEdited = true;
     const el = $("savedNote"); if(el) el.textContent = "saving…";
     clearTimeout(saveTimer); saveTimer = setTimeout(save, 350);
   }));
   try{
-    const res = await fetch("/api/detail?repo=" + encodeURIComponent(r.full_name), {headers: headers()});
+    const res = await apiFetch("/api/detail?repo=" + encodeURIComponent(r.full_name), {headers: headers()});
     const data = await res.json();
     if(!res.ok || data.error) throw new Error(data.error || ("HTTP " + res.status));
     if(drawerRepo !== r) return;
@@ -1873,7 +1951,8 @@ window.addEventListener("beforeunload", () => {
     const payload = JSON.stringify({repos, source, overrides, personal, customCats, inbox, collections,
       username: $("username").value.trim(), list: $("repoList").value, base_updated_at: base,
       lastLoad: Number(localStorage.getItem("starbox.lastLoad") || 0), sourceKind});
-    navigator.sendBeacon("/api/state", new Blob([payload], {type: "application/json"}));
+    apiFetch("/api/state", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: payload, keepalive: true}).catch(() => {});
   }catch(e){}
 });
 
@@ -1961,7 +2040,7 @@ async function checkToken(){
   setTokenMsg("Checking the token…");
   setTokenSummary("GitHub Token · Checking…");
   try{
-    const res = await fetch("/api/token-check", {headers: {"X-GitHub-Token": tok}});
+    const res = await apiFetch("/api/token-check", {headers: {"X-GitHub-Token": tok}});
     let data = null;
     try{ data = await res.json(); }catch(_){}
     if(seq !== tokenCheckSeq) return;
@@ -2033,7 +2112,7 @@ document.addEventListener("keydown", e => {
 // no-op in the desktop WKWebView); browser fallback if the server is absent.
 async function downloadFile(filename, content, mime){
   try{
-    const res = await fetch("/api/export", {method: "POST",
+    const res = await apiFetch("/api/export", {method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({filename, content})});
     const data = await res.json();
@@ -2157,7 +2236,7 @@ $("oauthBtn").onclick = async () => {
   clearTimeout(oauthTimer);
   const oauthErr = msg => { hint.textContent = msg; hint.className = "token-msg err"; };
   try{
-    const res = await fetch("/api/oauth/start", {method: "POST"});
+    const res = await apiFetch("/api/oauth/start", {method: "POST"});
     const data = await res.json();
     if(!res.ok || data.error) throw new Error(data.error || ("HTTP " + res.status));
     const verifyUri = safeUrl(data.verification_uri);
@@ -2174,7 +2253,7 @@ $("oauthBtn").onclick = async () => {
       if(Date.now() > deadline){ oauthErr("Code expired — try Connect again.");
         $("oauthBtn").disabled = false; return; }
       try{
-        const r = await fetch("/api/oauth/poll", {method: "POST",
+        const r = await apiFetch("/api/oauth/poll", {method: "POST",
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({device_code: data.device_code})});
         const d = await r.json();
@@ -2357,7 +2436,7 @@ async function undoUnstar(removed, snapshot, label = "Undo"){
   try{
     for(let i = 0; i < removed.length; i += 200){
       const chunk = removed.slice(i, i + 200);
-      const res = await fetch("/api/restar", {method: "POST", headers: headers(),
+      const res = await apiFetch("/api/restar", {method: "POST", headers: headers(),
         body: JSON.stringify({repos: chunk.map(r => r.full_name)})});
       const data = await res.json();
       if(!res.ok || data.error) throw new Error(data.error || ("HTTP " + res.status));
@@ -2427,7 +2506,7 @@ async function unstarRepos(list){
   try{
     for(let i = 0; i < list.length; i += 200){
       const chunk = list.slice(i, i + 200);
-      const res = await fetch("/api/unstar", {method: "POST", headers: headers(),
+      const res = await apiFetch("/api/unstar", {method: "POST", headers: headers(),
         body: JSON.stringify({repos: chunk.map(r => r.full_name)})});
       const data = await res.json();
       if(!res.ok || data.error) throw new Error(data.error || ("HTTP " + res.status));
@@ -2452,7 +2531,7 @@ $("listsBtn").onclick = async () => {
     return;
   const btn = $("listsBtn"); btn.disabled = true; btn.textContent = "Syncing…";
   try{
-    const res = await fetch("/api/lists-sync", {method: "POST", headers: headers(),
+    const res = await apiFetch("/api/lists-sync", {method: "POST", headers: headers(),
       body: JSON.stringify({items: repos.map(r => ({repo: r.full_name, category: catOf(r)}))})});
     const data = await res.json();
     if(!res.ok || data.error) throw new Error(data.error || ("HTTP " + res.status));
@@ -2491,7 +2570,7 @@ async function checkReleases(){
       all.length + " tracked).");
   }
   try{
-    const res = await fetch("/api/releases", {method: "POST", headers: headers(),
+    const res = await apiFetch("/api/releases", {method: "POST", headers: headers(),
       body: JSON.stringify({repos: targets.map(r => r.full_name)})});
     const data = await res.json();
     if(!res.ok || !Array.isArray(data.releases)){
@@ -3391,7 +3470,7 @@ async function importThemeLink(link){
   const current = () => seq === themeLinkSeq && $("themeDialog").classList.contains("on");
   try{
     let res;
-    try{ res = await fetch("/api/theme-link?url=" + encodeURIComponent(link), {signal: ctrl.signal}); }
+    try{ res = await apiFetch("/api/theme-link?url=" + encodeURIComponent(link), {signal: ctrl.signal}); }
     catch(_){
       if(seq !== themeLinkSeq) return;
       throw new Error("Could not reach the StarBox server. Try again.");
@@ -3509,7 +3588,7 @@ async function quickAdd(ref){
     return;
   }
   try{
-    const res = await fetch("/api/enrich", {method: "POST", headers: headers(),
+    const res = await apiFetch("/api/enrich", {method: "POST", headers: headers(),
       body: JSON.stringify({repos: [ref]})});
     const data = await res.json();
     if(!res.ok || data.error) throw new Error(data.error || ("HTTP " + res.status));
@@ -3542,8 +3621,9 @@ document.addEventListener("paste", e => {
 $("username").value = localStorage.getItem("starbox.username") || "";
 $("token").value = localStorage.getItem("starbox.token") || "";
 $("repoList").value = localStorage.getItem("starbox.list") || "";
+if(!API_TOKEN) showAuthHelp();
 if($("token").value.trim()) checkToken();
-fetch("/api/oauth/status").then(r => r.json()).then(d => {
+apiFetch("/api/oauth/status").then(r => r.json()).then(d => {
   if(d && d.configured) $("oauthRow").hidden = false;
 }).catch(() => {});
 // Paint from the browser cache, but do not treat startup hydration (or the

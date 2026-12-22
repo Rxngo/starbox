@@ -21,7 +21,7 @@ before building anything, and don't install toolchains without their OK.
 src/main.rs            backend: GitHub fetch/enrich, categorization (RULES),
                        state persistence, OAuth device flow, HTTP server,
                        CLI + MCP stdio server, unstar/Lists write-back
-src/lib.rs             exposes serve(port) for the desktop shell
+src/lib.rs             exposes serve(port)/serve_with_ready() for the desktop shell
                        (includes main.rs verbatim — keep doc comments `//`, not `//!`)
 static/index.html.tmpl the entire UI (HTML/CSS/vanilla JS), embedded via include_str!
 desktop/               Tauri shell: native window around the same server + UI
@@ -33,7 +33,7 @@ build-macos.sh         standalone binary (native or universal via lipo)
 
 ```bash
 cargo test --release     # unit tests (categorization, install detection, state)
-cargo run --release      # browser UI at http://127.0.0.1:7878 (--port to change)
+cargo run --release      # browser UI; open the launch link it prints (--port to change)
 starbox search <query>   # CLI over ~/.starbox/state.json (also list/show/stats/categories/changes)
 starbox mcp              # MCP server over stdio for coding agents
 ./build-desktop.sh       # desktop app (macOS; needs Xcode CLT + tauri-cli)
@@ -46,7 +46,8 @@ Env: `PORT`, `STARBOX_DATA_DIR`, `STARBOX_GITHUB_CLIENT_ID`, `GITHUB_TOKEN`.
 - **Single binary, embedded UI.** No frontend build step, no Node, no
   framework, no new backend dependencies without a strong reason
   (current: tiny_http, ureq, serde, serde_json; Tauri only in desktop/).
-- **Local-only.** Server binds 127.0.0.1; Host/Origin guard stays. Tokens are
+- **Local-only.** Server binds 127.0.0.1; exact Host/Origin guard and the
+  per-launch token on /api/* stay. Tokens are
   forwarded only to api.github.com and never persisted server-side
   (state sync strips them; keep it that way).
 - **User data safety.** state.json writes are atomic with .bak backup and
