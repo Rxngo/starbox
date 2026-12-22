@@ -1,0 +1,153 @@
+# Changelog
+
+StarYard (now StarBox) was built Dec 19–20, 2026. The commit history starts
+at v2.3 and continues through v2.20; v1.0–v2.2 are summarized below.
+
+## v2.20 — Categorization confidence
+Runner-up category stored as `near_category` when the margin is thin;
+"near X" badge on cards; `is:uncertain` operator (UI/CLI/MCP).
+
+## v2.19 — Search: quoted phrases + date operators
+`"self hosted"` phrases (negatable), `updated:<90d`, `starred:<30d`,
+UI/CLI/MCP parity, help sheet updated.
+
+## v2.18 — Frontend flows
+Toast queue with action buttons; load in-flight guard (quick-adds queue
+during loads); empty-account state naming its source; first-run chrome
+disabled; category override Undo; collection delete confirm; compare
+headers link to GitHub; release check after adopt.
+
+## v2.17 — Enrich fail-fast
+GraphQL auth/rate failures stop immediately instead of falling through to
+hundreds of REST repeats; partial GraphQL kept, REST fills only gaps;
+120s GraphQL deadline.
+
+## v2.16 — Backend hardening
+Upstream body caps; ETag cache writes outside the lock, 0600 tmp files;
+proxy warning can't leak credentials; bind errors reported accurately;
+malformed `GITHUB_TOKEN` warns; releases per-repo errors; MCP validation.
+
+## v2.15 — CLI polish
+No-results message + exit code; `--status` validation; SIGPIPE restored
+so `staryard list | head` exits quietly.
+
+## v2.14 — State validation
+Only known keys/types persist; future `updated_at` clamped; auto-refresh
+failure backs off; empty stars catalogs auto-refresh.
+
+## v2.13 — Small honesty fixes
+Copy fallback no longer lies; final edits beacon-sync on quit;
+unknown-operator hint; render cap reset; stale error banner cleared.
+
+## v2.12 — Collections & quick-add
+Collections capture the full view (category/language/health/status as
+operators) and dedupe; menu shortcuts respect modals; quick-add
+"Updated" vs "Added" + hidden-by-filters note; export round-trips
+sourceKind/username/list.
+
+## v2.11 — Write-back honesty
+GraphQL per-alias error accounting (Lists sync no longer overcounts
+partial failures) + 2-minute deadline; unstar in-flight guard and
+partial-progress removal; select-mode chips/links pick instead of
+filtering/navigating.
+
+## v2.10 — Triage & OAuth races
+Triage accounting via Set (no double-count); OAuth double-submit and
+stale-poll guards; inbox mark-read on open; bulk tag preserved across
+renders; GitHub error messages surfaced (secondary rate limit, SSO).
+
+## v2.9 — Bug/flow/error round
+Catalog identity commits only on load success; drawer save guard +
+legacy note migration; token-clear race; adopt/sync failure handling;
+import confirm; force-refresh ETag revalidation; detail 404;
+OAuth/export/MCP hardening.
+
+## v2.8 — Search parity & state recovery
+Identical search semantics UI/CLI/MCP; corrupt state recovers from
+`.bak`; stale-write guard inside the lock; GraphQL renamed-repo fix;
+strict CLI parsing; modal focus trap/inert; `?` help sheet.
+
+## v2.7 — Desktop build checks
+`build-desktop.sh` prerequisite checks + 1024px icon; manual
+force-refresh bypasses cache; enrich stops only on true rate limit.
+
+## v2.6 — Self-hosted facet
+Self-hosted badge + `is:self-hosted`; search negation; `owner:` and
+`license:` operators.
+
+## v2.5 — Modal & sync integrity
+Modal focus/Escape layering; cross-tab sync; unified search matching;
+import/export integrity; Downloads export endpoint; stale-state 409;
+partial starred-fetch survival.
+
+## v2.4 — Audit round
+Per-card override + legacy migration bugs; private GitHub Lists;
+env token barred from write endpoints; categorization overhaul
+(16 categories: +Communication, Finance & Business, Learning & Lists);
+MCP JSON-RPC errors; desktop external links/Reopen/health-poll.
+
+## v2.3 — GitHub write-back
+Sync Lists mirrors categories into native GitHub Lists; unstar
+(drawer + bulk, confirm + token gate); auto-refresh if catalog >24h old.
+
+## v2.2 — MCP + CLI
+`staryard mcp` (stdio JSON-RPC: search_stars, list_categories,
+get_project, catalog_stats, recent_changes) and CLI subcommands
+(search/list/show/categories/stats/changes) over the same state.
+
+## v2.1 — Menu bar, Changes inbox, collections
+Native macOS menu bar + ⌘ shortcuts; Changes inbox/release feed with
+unread badge; GraphQL batch enrich; compare view; saved collections.
+
+## v2.0 — macOS-native redesign
+Split-view sidebar with material, integrated toolbar, native empty
+state, inspector drawer, sheet triage, grouped list view. White primary
+button (amber rejected). AGENTS.md + INSTALL.md added.
+
+## v1.9 — Apple HIG pass
+Translucent materials on the functional layer only, contrast lift,
+title-case controls, reduced-transparency/contrast support.
+
+## v1.8 — Desktop app
+Tauri shell: native window (WKWebView, no Electron) around the same
+server + UI + `~/.staryard` state; `build-desktop.sh` builds .app/.dmg.
+
+## v1.7 — Bulk actions
+Select mode with shift-click ranges; category/status/tag/Markdown bar;
+personal data keyed by stable repo ID; ETag disk cache; one button
+system (40/32/24px).
+
+## v1.6 — Triage & rediscovery
+Keyboard triage queue (1–4 status); Worth Another Look strip; quick-add
+paste-URL merge; search operators; render cap; state backup/quarantine;
+CSP; `--version`; 1,000-star truncation notice.
+
+## v1.5 — UI polish
+Catalog-first layout, fluid type/padding, category chip rail on small
+screens, sticky toolbar, category share bar, Grid/List toggle.
+
+## v1.4 — Refresh diff & OAuth
+Diff bar (new/gone/archived/stale since last load); custom categories;
+Connect GitHub OAuth device flow (needs `STARYARD_GITHUB_CLIENT_ID`).
+
+## v1.3 — Persistence
+Catalog/notes/tags/status/overrides sync to `~/.staryard/state.json`
+(atomic, 0600; token never stored server-side).
+
+## v1.2 — Audit fixes
+Host/Origin local-request guard; install-command shell-metachar filter;
+categorization overhaul (13 categories); save-as-you-type drawer notes;
+import/storage hardening; tokenized search; mobile fixes.
+
+## v1.1 — Personal layer
+Notes/tags/status (Want to Try / Using It / Reference / Dead to Me);
+health badges (Active/Quiet/Stale/Archived); detail drawer (README
+excerpt, latest release, install commands); Markdown awesome-list
+export; JSON export/import carries personal data.
+
+## v1.0 — Initial build
+Username or pasted-list import, enrichment (logo/description/stars/
+language/topics/license/homepage), auto-categorization by purpose with
+manual override, search/language/sort, JSON export/import, optional
+token for rate limits. Single Rust binary, embedded UI, dark +
+golden-yellow.
