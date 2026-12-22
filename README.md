@@ -11,9 +11,13 @@ Native macOS-style Rust app (split-view sidebar, integrated toolbar).
 Local-first: no account, no telemetry, no cloud. Your catalog, notes, tags,
 and statuses live in `~/.starbox/state.json` — a file you own.
 
-> Screenshots: `preview.png` (catalog) and `preview-triage.png` (triage)
-> ship in the source zip. (The repo sync is text-only, so images aren't
-> committed here.)
+![StarBox catalog view with categorized GitHub stars](preview.png)
+
+*Catalog view with a sample library.*
+
+![StarBox triage queue](preview-triage.png)
+
+*Triage view for sorting the same sample library by status.*
 
 ## Run it
 
@@ -115,3 +119,7 @@ only, Host/Origin guarded.
 ## Roadmap
 
 - Release binaries via GitHub Actions
+
+## License
+
+MIT — see [LICENSE](LICENSE).

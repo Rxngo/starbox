@@ -3,6 +3,7 @@ name = "starbox-desktop"
 version = "2.20.0"
 edition = "2021"
 description = "StarBox desktop app — your GitHub stars, organized"
+license = "MIT"
 
 # Detached from any parent workspace; build with build-desktop.sh.
 [workspace]
