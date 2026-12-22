@@ -999,6 +999,34 @@ async function syncState(){
 }
 async function adoptServerState(){
   const seq = ++adoptSeq;
+  // Only a tab with a saved base can use the version check: a clean tab needs
+  // its complete cache (including an empty catalog), and a dirty tab can push
+  // edits when the base matches. Fresh tabs go straight to the full state fetch.
+  let version = 0;
+  if(syncBase > 0 && (isDirty() || cacheAt === syncBase)){
+    try{
+      const res = await apiFetch("/api/state/version");
+      if(res.ok){
+        const v = await res.json();
+        if(v && Number.isSafeInteger(v.updated_at) && v.updated_at > 0) version = v.updated_at;
+      }
+    }catch(e){}
+    if(seq < adoptApplied) return; // an even newer response was already applied
+  }
+  // A clean tab whose complete cache matches the version on disk skips
+  // downloading and parsing the full state JSON.
+  if(version && !isDirty() && syncBase === version && cacheAt === version){
+    adoptApplied = seq;
+    $("syncNote").textContent = "Catalog and notes loaded from ~/.starbox.";
+    return;
+  }
+  // Unsaved edits based on the exact version on disk can go up without
+  // downloading the unchanged file first.
+  if(version && isDirty() && syncBase === version){
+    adoptApplied = seq;
+    scheduleSync();
+    return;
+  }
   let data;
   try{
     const res = await apiFetch("/api/state");

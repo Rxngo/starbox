@@ -109,8 +109,12 @@ fn parse_state_object(text: &str) -> Option<Value> {
 // Stored version numbers are millisecond timestamps. The write guard and the
 // HTTP GET both treat a missing, non-integer or JS-unsafe value as version 0
 // so the browser and the server always agree on the version on disk.
+fn value_version(v: &Value) -> Option<u64> {
+    v.as_u64().filter(|n| *n <= (1u64 << 53) - 1)
+}
+
 fn state_version(obj: &Value) -> Option<u64> {
-    obj.get("updated_at").and_then(|v| v.as_u64()).filter(|n| *n <= (1u64 << 53) - 1)
+    obj.get("updated_at").and_then(value_version)
 }
 
 // Atomic state.json write (temp file + fsync + rename + dir fsync), 0600.
@@ -171,12 +175,126 @@ fn read_state() -> Value {
     v
 }
 
+// Extract only the top-level updated_at value for the warm-startup check.
+// Unknown fields are validated and skipped without building the full state
+// tree, so checking a large catalog stays cheap. Missing, corrupt or odd files
+// report 0; the client then uses the full state GET, which can recover backups.
+#[derive(serde::Deserialize)]
+struct StateVersionDoc {
+    #[serde(default)]
+    updated_at: Option<Value>,
+}
+
+// The cache belongs to the file version actually read from this handle. Any
+// write or external replacement changes the stamp, so a stale version is never
+// returned; recovery paths clear the cache as well.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct StateStamp {
+    len: u64,
+    modified_ns: Option<u128>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+    #[cfg(unix)]
+    mtime: i64,
+    #[cfg(unix)]
+    mtime_nsec: i64,
+}
+
+impl StateStamp {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        let len = meta.len();
+        let modified_ns = meta.modified().ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self { len, modified_ns, dev: meta.dev(), ino: meta.ino(),
+                ctime: meta.ctime(), ctime_nsec: meta.ctime_nsec(),
+                mtime: meta.mtime(), mtime_nsec: meta.mtime_nsec() }
+        }
+        #[cfg(not(unix))]
+        Self { len, modified_ns }
+    }
+}
+
+struct StateVersionCache {
+    path: std::path::PathBuf,
+    stamp: StateStamp,
+    version: u64,
+}
+
+static STATE_VERSION_CACHE: Mutex<Option<StateVersionCache>> = Mutex::new(None);
+// Other platforms lack Unix file identity and change times, so skip the stamp
+// cache there and re-read the small version field instead of risking a false hit.
+const STATE_VERSION_CACHE_ENABLED: bool = cfg!(unix);
+
+fn open_state_file(dir: &std::path::Path) -> (std::path::PathBuf, std::io::Result<std::fs::File>, Option<StateStamp>) {
+    let path = dir.join("state.json");
+    let file = std::fs::File::open(&path);
+    let stamp = file.as_ref().ok()
+        .and_then(|f| f.metadata().ok())
+        .map(|m| StateStamp::of(&m));
+    (path, file, stamp)
+}
+
+fn cache_state_version(path: &std::path::Path, stamp: StateStamp, version: u64) {
+    if !STATE_VERSION_CACHE_ENABLED { return; }
+    *STATE_VERSION_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(StateVersionCache {
+        path: path.to_path_buf(), stamp, version,
+    });
+}
+
+fn clear_state_version_cache() {
+    *STATE_VERSION_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn read_state_version_in(dir: &std::path::Path) -> u64 {
+    let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (path, file, stamp) = open_state_file(dir);
+    let Ok(file) = file else { return 0; };
+    let Some(stamp) = stamp else { return 0; };
+    if STATE_VERSION_CACHE_ENABLED {
+        if let Some(c) = STATE_VERSION_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            if c.path == path && c.stamp == stamp { return c.version; }
+        }
+    }
+    // On a cache miss (for example after a server restart) this scans the file
+    // without building the full state tree; a full read or write primes the cache.
+    let mut reader = std::io::BufReader::new(file);
+    let Ok(doc) = serde_json::from_reader::<_, StateVersionDoc>(&mut reader) else { return 0; };
+    let version = doc.updated_at.as_ref().and_then(value_version).unwrap_or(0);
+    cache_state_version(&path, stamp, version);
+    version
+}
+
+fn read_state_version() -> Value {
+    json!({"updated_at": read_state_version_in(&data_dir())})
+}
+
 fn read_state_in(dir: &std::path::Path) -> Value {
     let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    match std::fs::read_to_string(dir.join("state.json")) {
+    let (path, opened, stamp) = open_state_file(dir);
+    let read = opened.and_then(|mut f| {
+        let mut text = String::new();
+        f.read_to_string(&mut text).map(|_| text)
+    });
+    match read {
         Ok(text) => match parse_state_object(&text) {
-            Some(v) => v,
+            Some(v) => {
+                if let Some(stamp) = stamp {
+                    cache_state_version(&path, stamp, state_version(&v).unwrap_or(0));
+                }
+                v
+            }
             None => {
+                clear_state_version_cache();
                 // Quarantine corrupt state instead of silently treating it as
                 // empty (the next sync would overwrite whatever was in there),
                 // then recover the last good backup if there is one.
@@ -201,17 +319,23 @@ fn read_state_in(dir: &std::path::Path) -> Value {
                 }
             }
         },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({"empty": true}),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            clear_state_version_cache();
+            json!({"empty": true})
+        }
         // A read error is not "no state" — recover the backup, or say so,
         // or the UI would overwrite.
-        Err(e) => match backup_state_in(dir) {
-            Some(mut v) => {
-                if let Some(obj) = v.as_object_mut() {
-                    obj.insert("recovered".into(), json!(true));
+        Err(e) => {
+            clear_state_version_cache();
+            match backup_state_in(dir) {
+                Some(mut v) => {
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("recovered".into(), json!(true));
+                    }
+                    v
                 }
-                v
+                None => json!({"error": format!("Could not read saved state: {e}")}),
             }
-            None => json!({"error": format!("Could not read saved state: {e}")}),
         },
     }
 }
@@ -309,6 +433,15 @@ fn write_state_in(body: &str, dir: &std::path::Path) -> Result<Value, (u16, Stri
     }
     write_state_atomic(dir, &parsed.to_string())
         .map_err(|e| (500, format!("Could not save state: {e}")))?;
+    // The server assigned this version, so prime the cache instead of making
+    // the next warm tab scan the file again.
+    let written_stamp = std::fs::File::open(&state_file).ok()
+        .and_then(|f| f.metadata().ok())
+        .map(|m| StateStamp::of(&m));
+    match written_stamp {
+        Some(stamp) => cache_state_version(&state_file, stamp, new_updated),
+        None => clear_state_version_cache(),
+    }
     Ok(json!({"ok": true, "path": state_file.display().to_string(), "updated_at": new_updated}))
 }
 
@@ -842,6 +975,7 @@ fn handle(mut req: tiny_http::Request, cache: Cache, port: u16, api_token: Arc<s
         (Method::Get, "/logo.svg") | (Method::Head, "/logo.svg") => Ok(svg_response(LOGO_SVG)),
         (Method::Get, "/api/health") => Ok(json_response(json!({"ok": true, "app": "starbox"}))),
         (Method::Get, "/api/state") => Ok(json_response(read_state())),
+        (Method::Get, "/api/state/version") => Ok(json_response(read_state_version())),
         (Method::Get, "/api/oauth/status") => Ok(json_response(
             json!({"configured": oauth_client_id().is_some()}))),
         (Method::Get, "/api/token-check") => token_check(token.as_deref()).map(json_response),
@@ -888,7 +1022,7 @@ fn handle(mut req: tiny_http::Request, cache: Cache, port: u16, api_token: Arc<s
                 .and_then(|body| enrich(&body, token.as_deref(), &cache, deadline)).map(json_response)
         }
         (_, "/") | (_, "/index.html") | (_, "/api/health") | (_, "/api/starred")
-        | (_, "/api/detail") | (_, "/api/enrich") | (_, "/api/releases") | (_, "/api/unstar") | (_, "/api/restar") | (_, "/api/lists-sync") | (_, "/api/export") | (_, "/api/state")
+        | (_, "/api/detail") | (_, "/api/enrich") | (_, "/api/releases") | (_, "/api/unstar") | (_, "/api/restar") | (_, "/api/lists-sync") | (_, "/api/export") | (_, "/api/state") | (_, "/api/state/version")
         | (_, "/api/oauth/status") | (_, "/api/oauth/start") | (_, "/api/oauth/poll") | (_, "/api/token-check") | (_, "/api/theme-link") | (_, "/logo.svg") => {
             Err((405, "Method not allowed.".into()))
         }
@@ -3645,6 +3779,45 @@ mod tests {
         assert_eq!(write_state_in(r#"{"repos":[],"base_updated_at":0,"source":"overwrite"}"#, &dir).unwrap_err().0, 409);
         let empty = load_state_in(&dir);
         assert_eq!(empty["repos"], json!([]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn state_version_read_is_lightweight_and_matches_guard() {
+        let dir = temp_dir("version");
+        assert_eq!(read_state_version_in(&dir), 0);
+        let out = write_state_in(r#"{"repos":[],"source":"first"}"#, &dir).unwrap();
+        let v1 = out["updated_at"].as_u64().unwrap();
+        assert_eq!(read_state_version_in(&dir), v1);
+        let out = write_state_in(&format!(r#"{{"repos":[],"base_updated_at":{v1},"source":"second"}}"#), &dir).unwrap();
+        let v2 = out["updated_at"].as_u64().unwrap();
+        assert_eq!(read_state_version_in(&dir), v2);
+        // Nested text that looks like the version field must not confuse it.
+        std::fs::write(dir.join("state.json"),
+            r#"{"repos":[{"description":"\"updated_at\": 99"}],"source":"odd","updated_at":7}"#).unwrap();
+        assert_eq!(read_state_version_in(&dir), 7);
+        // A same-size external edit with a new version invalidates the cache.
+        std::fs::write(dir.join("state.json"),
+            r#"{"repos":[{"description":"\"updated_at\": 98"}],"source":"odd","updated_at":8}"#).unwrap();
+        assert_eq!(read_state_version_in(&dir), 8);
+        // The full-read path primes the cache; a later write clears it.
+        assert_eq!(read_state_in(&dir)["updated_at"], 8);
+        let out = write_state_in(r#"{"repos":[],"base_updated_at":8,"source":"next"}"#, &dir).unwrap();
+        assert_eq!(read_state_version_in(&dir), out["updated_at"].as_u64().unwrap());
+        // Missing, non-integer, unsafe and future values match state_version().
+        for (text, want) in [
+            (r#"{"repos":[]}"#, 0),
+            (r#"{"updated_at":"7"}"#, 0),
+            (r#"{"updated_at":7.5}"#, 0),
+            (r#"{"updated_at":-7}"#, 0),
+            (r#"{"updated_at":9007199254740992}"#, 0),
+            (r#"{"updated_at":4102444800000}"#, 4102444800000),
+            (r#"[1,2,3]"#, 0),
+            (r#"not json"#, 0),
+        ] {
+            std::fs::write(dir.join("state.json"), text).unwrap();
+            assert_eq!(read_state_version_in(&dir), want, "{text}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
