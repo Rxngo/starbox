@@ -25,8 +25,8 @@ src/lib.rs             exposes serve(port)/serve_with_ready() for the desktop sh
                        (includes main.rs verbatim — keep doc comments `//`, not `//!`)
 static/index.html.tmpl the entire UI (HTML/CSS/vanilla JS), embedded via include_str!
 desktop/               Tauri shell: native window around the same server + UI
-.github/workflows/     tag-triggered macOS universal release build
-build-desktop.sh       macOS desktop build (.app + .dmg); generates the icon
+.github/workflows/     tag-triggered release builds (macOS, Windows, Linux)
+build-desktop.sh       desktop build (.app/.dmg, .deb/.AppImage, NSIS .exe); generates the icon
 build-macos.sh         standalone binary (native or universal via lipo)
 ```
 
@@ -37,7 +37,7 @@ cargo test --release     # unit tests (categorization, install detection, state)
 cargo run --release      # browser UI; open the launch link it prints (--port to change)
 starbox search <query>   # CLI over ~/.starbox/state.json (also list/show/stats/categories/changes)
 starbox mcp              # MCP server over stdio for coding agents
-./build-desktop.sh       # desktop app (macOS; needs Xcode CLT + tauri-cli)
+./build-desktop.sh       # desktop app (macOS, Linux, or Windows; needs platform build tools + tauri-cli)
 ```
 
 Env: `PORT`, `STARBOX_DATA_DIR`, `STARBOX_GITHUB_CLIENT_ID`, `GITHUB_TOKEN`.
@@ -77,7 +77,7 @@ overlay and select mode if touched.
 
 ## Shipped
 
-macOS release binaries via GitHub Actions, release feed/change inbox,
+macOS, Windows, and Linux release packages via GitHub Actions, release feed/change inbox,
 GraphQL batch enrich, GitHub Lists write-back, MCP/CLI.
 
 ## Workflow

@@ -21,15 +21,23 @@ and statuses live in `~/.starbox/state.json` — a file you own.
 
 ## Download
 
-Get the latest macOS release from [GitHub Releases](../../releases/latest).
-Each release includes a universal `.dmg` for Apple Silicon and Intel Macs, a
-zipped `.app`, and `SHA256SUMS.txt` checksums.
+Get the latest release from [GitHub Releases](../../releases/latest).
 
-The release build is ad-hoc signed but not signed with an Apple Developer
+- **macOS:** universal `.dmg` for Apple Silicon and Intel Macs, plus a zipped `.app`.
+- **Windows (x64):** NSIS `.exe` installer.
+- **Linux (x64):** `.deb` package and portable `.AppImage`.
+- **Checksums:** `SHA256SUMS.txt` lists SHA-256 hashes for every file.
+
+The macOS build is ad-hoc signed but not signed with an Apple Developer
 certificate or notarized, so macOS blocks the first launch. Try
 right-clicking `StarBox.app` in Applications and choosing **Open**; on newer
 macOS, use **System Settings → Privacy & Security → Open Anyway**. Or run
 `xattr -dr com.apple.quarantine /Applications/StarBox.app` in Terminal.
+
+The Windows installer and Linux packages are not code signed. On Windows,
+SmartScreen may warn on first launch: choose **More info** → **Run anyway**.
+On Linux, install the `.deb` with `sudo apt install ./StarBox_*_amd64.deb`,
+or make the AppImage executable and run it directly.
 
 Releases are built automatically when a version tag such as `v2.20.0` is
 pushed. The tag must match the version in `Cargo.toml`.
@@ -40,7 +48,7 @@ Installing with an AI agent? See [INSTALL.md](INSTALL.md) — it asks
 standalone app vs browser version first.
 
 ```bash
-./build-desktop.sh   # macOS app → desktop/src-tauri/target/release/bundle/
+./build-desktop.sh   # desktop app (macOS, Linux, or Windows) → desktop/src-tauri/target/release/bundle/
 cargo run --release  # browser UI; open the launch link it prints
 ./build-macos.sh     # standalone binary; `universal` for Intel+ARM
 ```

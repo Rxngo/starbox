@@ -17,58 +17,88 @@ fn item(app: &tauri::App, id: &str, label: &str, accel: Option<&str>) -> tauri::
 }
 
 fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    let app_menu = SubmenuBuilder::new(app, "StarBox")
-        .item(&PredefinedMenuItem::about(app, Some("About StarBox"), None)?)
-        .separator()
-        .item(&PredefinedMenuItem::services(app, None)?)
-        .separator()
-        .item(&PredefinedMenuItem::hide(app, None)?)
-        .item(&PredefinedMenuItem::hide_others(app, None)?)
-        .item(&PredefinedMenuItem::show_all(app, None)?)
-        .separator()
-        .item(&PredefinedMenuItem::quit(app, None)?)
-        .build()?;
+    let mut menu = MenuBuilder::new(app);
 
-    let file_menu = SubmenuBuilder::new(app, "File")
+    // macOS gets the standard app-name submenu; Windows and Linux use File.
+    #[cfg(target_os = "macos")]
+    {
+        let app_menu = SubmenuBuilder::new(app, "StarBox")
+            .item(&PredefinedMenuItem::about(app, Some("About StarBox"), None)?)
+            .separator()
+            .item(&PredefinedMenuItem::services(app, None)?)
+            .separator()
+            .item(&PredefinedMenuItem::hide(app, None)?)
+            .item(&PredefinedMenuItem::hide_others(app, None)?)
+            .item(&PredefinedMenuItem::show_all(app, None)?)
+            .separator()
+            .item(&PredefinedMenuItem::quit(app, None)?)
+            .build()?;
+        menu = menu.item(&app_menu);
+    }
+
+    let mut file = SubmenuBuilder::new(app, "File")
         .item(&item(app, "refresh", "Refresh Stars", Some("CmdOrCtrl+R"))?)
         .separator()
         .item(&item(app, "export-md", "Export Markdown…", Some("CmdOrCtrl+Shift+E"))?)
         .item(&item(app, "export-json", "Export JSON…", Some("CmdOrCtrl+E"))?)
         .item(&item(app, "import-json", "Import JSON…", Some("CmdOrCtrl+Shift+I"))?)
-        .separator()
-        .item(&PredefinedMenuItem::close_window(app, None)?)
-        .build()?;
+        .separator();
+    #[cfg(target_os = "macos")]
+    {
+        file = file.item(&PredefinedMenuItem::close_window(app, None)?);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        file = file.item(&item(app, "quit", "Quit", Some("CmdOrCtrl+Q"))?);
+    }
+    let file_menu = file.build()?;
+    menu = menu.item(&file_menu);
 
-    let edit_menu = SubmenuBuilder::new(app, "Edit")
+    // Undo/Redo are macOS-only in Tauri; clipboard items work everywhere.
+    #[cfg(target_os = "macos")]
+    let edit = SubmenuBuilder::new(app, "Edit")
         .item(&PredefinedMenuItem::undo(app, None)?)
         .item(&PredefinedMenuItem::redo(app, None)?)
-        .separator()
+        .separator();
+    #[cfg(not(target_os = "macos"))]
+    let edit = SubmenuBuilder::new(app, "Edit");
+    let edit_menu = edit
         .item(&PredefinedMenuItem::cut(app, None)?)
         .item(&PredefinedMenuItem::copy(app, None)?)
         .item(&PredefinedMenuItem::paste(app, None)?)
         .item(&PredefinedMenuItem::select_all(app, None)?)
         .build()?;
+    menu = menu.item(&edit_menu);
 
-    let view_menu = SubmenuBuilder::new(app, "View")
+    let mut view = SubmenuBuilder::new(app, "View")
         .item(&item(app, "search", "Search", Some("CmdOrCtrl+F"))?)
         .separator()
         .item(&item(app, "grid", "Grid", Some("CmdOrCtrl+1"))?)
         .item(&item(app, "list", "List", Some("CmdOrCtrl+2"))?)
         .separator()
         .item(&item(app, "triage", "Triage", Some("CmdOrCtrl+T"))?)
-        .separator()
-        .item(&PredefinedMenuItem::fullscreen(app, None)?)
+        .separator();
+    // Fullscreen is macOS-only in Tauri.
+    #[cfg(target_os = "macos")]
+    {
+        view = view.item(&PredefinedMenuItem::fullscreen(app, None)?).separator();
+    }
+    let view_menu = view
         .item(&item(app, "select", "Select Projects", Some("CmdOrCtrl+Shift+S"))?)
         .build()?;
+    menu = menu.item(&view_menu);
 
-    let window_menu = SubmenuBuilder::new(app, "Window")
-        .item(&PredefinedMenuItem::minimize(app, None)?)
-        .item(&PredefinedMenuItem::maximize(app, None)?)
-        .build()?;
+    // Window items are not supported on Linux.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let window_menu = SubmenuBuilder::new(app, "Window")
+            .item(&PredefinedMenuItem::minimize(app, None)?)
+            .item(&PredefinedMenuItem::maximize(app, None)?)
+            .build()?;
+        menu = menu.item(&window_menu);
+    }
 
-    MenuBuilder::new(app)
-        .items(&[&app_menu, &file_menu, &edit_menu, &view_menu, &window_menu])
-        .build()
+    menu.build()
 }
 
 fn launch_url(port: u16, token: &str) -> String {
@@ -114,6 +144,22 @@ fn open_external(url: &str) {
     }
 }
 
+/// Build the main StarBox window for the startup URL, or recreate it when
+/// macOS reopens the app with no visible windows.
+fn open_main_window(app: &tauri::AppHandle, url: &str) -> tauri::Result<()> {
+    let url = url.parse().expect("valid url");
+    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+        .title("StarBox")
+        .inner_size(1280.0, 860.0)
+        .min_inner_size(720.0, 520.0)
+        .on_new_window(|url, _features| {
+            open_external(url.as_str());
+            tauri::webview::NewWindowResponse::Deny
+        })
+        .build()?;
+    Ok(())
+}
+
 fn main() {
     // Start our own server. Keep the usual 7878 origin when it is free so
     // browser storage (themes, local UI state) survives launches. If 7878 is
@@ -142,8 +188,9 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let app_url = launch_url(port, &api_token);
-    let setup_url = app_url.clone();
+    let setup_url = launch_url(port, &api_token);
+    #[cfg(target_os = "macos")]
+    let reopen_url = setup_url.clone();
 
     tauri::Builder::default()
         .setup(move |app| {
@@ -151,44 +198,29 @@ fn main() {
             app.set_menu(menu)?;
             app.on_menu_event(|app, event| {
                 let action = event.id().as_ref();
-                if let Some(window) = app.get_webview_window("main") {
+                if action == "quit" {
+                    app.exit(0);
+                } else if let Some(window) = app.get_webview_window("main") {
                     let _ = window.eval(format!(
                         "window.dispatchEvent(new CustomEvent('starbox-menu', {{detail: '{action}'}}))"
                     ));
                 }
             });
-            let url = setup_url.parse().expect("valid url");
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-                .title("StarBox")
-                .inner_size(1280.0, 860.0)
-                .min_inner_size(720.0, 520.0)
-                .on_new_window(|url, _features| {
-                    open_external(url.as_str());
-                    tauri::webview::NewWindowResponse::Deny
-                })
-                .build()?;
+            open_main_window(app.handle(), &setup_url)?;
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error while building StarBox")
         .run(move |app, event| {
             // macOS: clicking the Dock icon with no windows recreates one.
-            if let tauri::RunEvent::Reopen { has_visible_windows, .. } = event {
-                if !has_visible_windows {
-                    if let Ok(url) = app_url.parse() {
-                        let _ = WebviewWindowBuilder::new(
-                            app, "main", WebviewUrl::External(url))
-                            .title("StarBox")
-                            .inner_size(1280.0, 860.0)
-                            .min_inner_size(720.0, 520.0)
-                            .on_new_window(|url, _features| {
-                                open_external(url.as_str());
-                                tauri::webview::NewWindowResponse::Deny
-                            })
-                            .build();
-                    }
+            #[cfg(target_os = "macos")]
+            {
+                if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event {
+                    let _ = open_main_window(app, &reopen_url);
                 }
             }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
         });
 }
 

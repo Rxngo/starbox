@@ -1,21 +1,28 @@
 #!/usr/bin/env bash
 # Build the StarBox desktop app (native window, no browser).
-# macOS: produces StarBox.app + .dmg under desktop/src-tauri/target/release/bundle/
-# Usage: ./build-desktop.sh                         # native macOS architecture
-#        ./build-desktop.sh universal-apple-darwin  # Apple Silicon + Intel
-# Requires: Rust (rustup) and Xcode Command Line Tools on macOS.
+# macOS: StarBox.app + .dmg; Linux: .deb + .AppImage; Windows: NSIS .exe installer.
+# Output goes to desktop/src-tauri/target/release/bundle/.
+# Usage: ./build-desktop.sh                         # native build for this OS
+#        ./build-desktop.sh universal-apple-darwin  # macOS: Apple Silicon + Intel
+# Requires: Rust (rustup), python3, and platform build tools (Xcode Command
+# Line Tools on macOS; WebKitGTK 4.1 and related dev packages on Linux).
 set -euo pipefail
 cd "$(dirname "$0")"
 
+os="$(uname)"
 if ! command -v cargo >/dev/null; then
   echo "Rust isn't installed. Get it from https://rustup.rs then re-run." >&2
   exit 1
 fi
-if [ "$(uname)" = "Darwin" ] && ! xcode-select -p >/dev/null 2>&1; then
+if [ "$os" = "Darwin" ] && ! xcode-select -p >/dev/null 2>&1; then
   echo "Xcode Command Line Tools aren't installed. Run: xcode-select --install" >&2
   exit 1
 fi
-if ! command -v python3 >/dev/null; then
+if command -v python3 >/dev/null && python3 -c 'import sys' >/dev/null 2>&1; then
+  python=python3
+elif command -v python >/dev/null && python -c 'import sys' >/dev/null 2>&1; then
+  python=python
+else
   echo "python3 is required to generate the app icon." >&2
   exit 1
 fi
@@ -27,8 +34,18 @@ case "$target" in
     exit 2
     ;;
 esac
+bundles=""
+case "$os" in
+  Darwin) ;;
+  Linux) bundles="deb,appimage" ;;
+  MINGW*|MSYS*|CYGWIN*) bundles="nsis" ;;
+  *)
+    echo "Unsupported OS: $os" >&2
+    exit 1
+    ;;
+esac
 if [ "$target" = "universal-apple-darwin" ]; then
-  if [ "$(uname)" != "Darwin" ]; then
+  if [ "$os" != "Darwin" ]; then
     echo "Universal macOS builds require macOS." >&2
     exit 1
   fi
@@ -52,7 +69,7 @@ esac
 # Apple's macOS icon grid: a 1024px canvas with an 824px squircle centered
 # (100px margin) with continuous corners and a soft shadow underneath. The
 # square SVG lets `cargo tauri icon` rasterize every icon size.
-python3 - <<'PYEOF'
+"$python" - <<'PYEOF'
 import math, os, re
 src = open("static/starbox.svg").read()
 vb = re.search(r'viewBox="([\d.\s]+)"', src).group(1).split()
@@ -123,11 +140,25 @@ cd desktop/src-tauri
 if [ -n "$target" ]; then
   cargo tauri build --target "$target"
   bundle="target/$target/release/bundle"
+elif [ -n "$bundles" ]; then
+  cargo tauri build --bundles "$bundles"
+  bundle="target/release/bundle"
 else
   cargo tauri build
   bundle="target/release/bundle"
 fi
 echo
 echo "Done:"
-echo "  App: $(pwd)/$bundle/macos/StarBox.app"
-echo "  DMG: $(pwd)/$bundle/dmg/"
+case "$os" in
+  Darwin)
+    echo "  App: $(pwd)/$bundle/macos/StarBox.app"
+    echo "  DMG: $(pwd)/$bundle/dmg/"
+    ;;
+  Linux)
+    echo "  DEB: $(pwd)/$bundle/deb/"
+    echo "  AppImage: $(pwd)/$bundle/appimage/"
+    ;;
+  MINGW*|MSYS*|CYGWIN*)
+    echo "  Installer: $(pwd -W 2>/dev/null || pwd)/$bundle/nsis/"
+    ;;
+esac

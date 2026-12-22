@@ -6,12 +6,12 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  macos:
-    name: Build and publish macOS release
-    runs-on: macos-latest
+  preflight:
+    name: Check version
+    runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -25,6 +25,14 @@ jobs:
             echo "Version mismatch: tag=$GITHUB_REF_NAME Cargo.toml=$version desktop/src-tauri/Cargo.toml=$desktop_version tauri.conf.json=$tauri_version" >&2
             exit 1
           fi
+
+  macos:
+    name: Build macOS packages
+    needs: preflight
+    runs-on: macos-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
 
       - name: Build universal macOS app
         run: ./build-desktop.sh universal-apple-darwin
@@ -50,11 +58,132 @@ jobs:
           mkdir -p release
           cp "${dmgs[0]}" "release/StarBox_${version}_universal.dmg"
           ditto -c -k --keepParent "$app" "release/StarBox_${version}_universal.app.zip"
-          (cd release && shasum -a 256 *.dmg *.zip > SHA256SUMS.txt)
+
+      - name: Upload release files
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-macos
+          path: release/*
+          if-no-files-found: error
+
+  windows:
+    name: Build Windows packages
+    needs: preflight
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Build Windows installer
+        shell: bash
+        run: bash build-desktop.sh
+
+      - name: Collect release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          bundle="desktop/src-tauri/target/release/bundle/nsis"
+          installers=("$bundle"/*-setup.exe)
+          if [ "${#installers[@]}" -ne 1 ] || [ ! -f "${installers[0]}" ]; then
+            echo "Expected one NSIS installer in $bundle." >&2
+            exit 1
+          fi
+          mkdir -p release
+          cp "${installers[0]}" "release/StarBox_${version}_x64-setup.exe"
+
+      - name: Upload release files
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: release/*
+          if-no-files-found: error
+
+  linux:
+    name: Build Linux packages
+    needs: preflight
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            build-essential \
+            curl wget file patchelf libfuse2
+
+      - name: Build Linux packages
+        run: ./build-desktop.sh
+
+      - name: Collect release files
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          bundle="desktop/src-tauri/target/release/bundle"
+          debs=("$bundle"/deb/*.deb)
+          appimages=("$bundle"/appimage/*.AppImage)
+          if [ "${#debs[@]}" -ne 1 ] || [ ! -f "${debs[0]}" ]; then
+            echo "Expected one .deb in $bundle/deb." >&2
+            exit 1
+          fi
+          if [ "${#appimages[@]}" -ne 1 ] || [ ! -f "${appimages[0]}" ]; then
+            echo "Expected one AppImage in $bundle/appimage." >&2
+            exit 1
+          fi
+          mkdir -p release
+          cp "${debs[0]}" "release/StarBox_${version}_amd64.deb"
+          cp "${appimages[0]}" "release/StarBox_${version}_amd64.AppImage"
+
+      - name: Upload release files
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-linux
+          path: release/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs: [macos, windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release files
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release
+
+      - name: Write checksums
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          files=(
+            "StarBox_${version}_universal.dmg"
+            "StarBox_${version}_universal.app.zip"
+            "StarBox_${version}_x64-setup.exe"
+            "StarBox_${version}_amd64.deb"
+            "StarBox_${version}_amd64.AppImage"
+          )
+          for file in "${files[@]}"; do
+            if [ ! -f "release/$file" ]; then
+              echo "Missing release file: $file" >&2
+              exit 1
+            fi
+          done
+          (cd release && sha256sum "${files[@]}" > SHA256SUMS.txt)
 
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then

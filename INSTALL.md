@@ -13,18 +13,21 @@ build, and verify — without installing anything behind your back.
 Install StarBox for me from the source at <path to starbox/ folder or git clone>.
 
 First, ask me which version I want — don't build anything until I answer:
-  1. Standalone desktop app (native window, macOS .app/.dmg, no browser)
+  1. Standalone desktop app (native window; macOS .app/.dmg, Linux .deb/.AppImage,
+     Windows .exe installer; no browser)
   2. Browser version (single Rust binary; open the launch link it prints)
 
 Then:
 - Check prerequisites and report what's missing before installing anything:
-  Rust (rustup) for both versions; Xcode Command Line Tools additionally
-  for the desktop app on macOS. Ask before installing a toolchain.
+  Rust (rustup) for both versions; python3 and platform build tools
+  additionally for the desktop app (Xcode Command Line Tools on macOS,
+  WebKitGTK 4.1 and related dev packages on Linux). Ask before installing a
+  toolchain.
 - Read AGENTS.md in the source folder and follow its invariants.
 - Build my chosen version:
     Desktop:  ./build-desktop.sh
-              (app: desktop/src-tauri/target/release/bundle/macos/StarBox.app,
-               dmg: desktop/src-tauri/target/release/bundle/dmg/)
+              (output: desktop/src-tauri/target/release/bundle/ — macOS:
+               macos/StarBox.app + dmg/; Linux: deb/ + appimage/; Windows: nsis/)
     Browser:  cargo build --release, then run ./target/release/starbox
               (the binary is not on PATH unless I symlink it)
 - Verify it actually works: launch it and confirm the catalog UI loads.
@@ -50,12 +53,13 @@ Clone the repository (or use your local source folder), then:
 ```bash
 cd starbox
 
-./build-desktop.sh        # standalone desktop app (macOS)
-# → desktop/src-tauri/target/release/bundle/macos/StarBox.app
+./build-desktop.sh        # standalone desktop app (macOS, Linux, or Windows)
+# → desktop/src-tauri/target/release/bundle/ (macOS: macos/StarBox.app + dmg/)
 # or
 cargo run --release       # browser version; open the launch link it prints
 ```
 
 Requires [Rust](https://rustup.rs); the desktop build also needs Xcode
-Command Line Tools on macOS. The bundle is unsigned/unnotarized — build it
-on the Mac that will run it.
+Command Line Tools on macOS and WebKitGTK 4.1 plus related dev packages on
+Linux. The bundle is unsigned/unnotarized — build it on the OS that will run
+it.
