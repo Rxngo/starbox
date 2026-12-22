@@ -19,6 +19,21 @@ and statuses live in `~/.starbox/state.json` — a file you own.
 
 *Triage view for sorting the same sample library by status.*
 
+## Download
+
+Get the latest macOS release from [GitHub Releases](../../releases/latest).
+Each release includes a universal `.dmg` for Apple Silicon and Intel Macs, a
+zipped `.app`, and `SHA256SUMS.txt` checksums.
+
+The release build is ad-hoc signed but not signed with an Apple Developer
+certificate or notarized, so macOS blocks the first launch. Try
+right-clicking `StarBox.app` in Applications and choosing **Open**; on newer
+macOS, use **System Settings → Privacy & Security → Open Anyway**. Or run
+`xattr -dr com.apple.quarantine /Applications/StarBox.app` in Terminal.
+
+Releases are built automatically when a version tag such as `v2.20.0` is
+pushed. The tag must match the version in `Cargo.toml`.
+
 ## Run it
 
 Installing with an AI agent? See [INSTALL.md](INSTALL.md) — it asks
@@ -35,10 +50,9 @@ token. Open that link to connect the UI. The local API rejects calls without
 the token.
 
 Needs [Rust](https://rustup.rs) once. Both modes share the same server, UI,
-and `~/.starbox` state. The desktop bundle is unsigned/unnotarized (fine
-built yourself; a shared `.dmg` trips Gatekeeper), and a Finder-launched
-`.app` inherits no shell env — paste a token in the UI there instead of
-using `GITHUB_TOKEN` / `STARBOX_GITHUB_CLIENT_ID`.
+and `~/.starbox` state. A Finder-launched `.app` inherits no shell env —
+paste a token in the UI there instead of using `GITHUB_TOKEN` /
+`STARBOX_GITHUB_CLIENT_ID`.
 
 ## Fill it
 
@@ -115,10 +129,6 @@ topics downweighted so purpose beats implementation — see `RULES`).
 Deps are tiny: `tiny_http`, `ureq`, `serde`, `serde_json` (+ Tauri).
 No async runtime, database, or frontend build step. Binds `127.0.0.1`
 only, Host/Origin guarded.
-
-## Roadmap
-
-- Release binaries via GitHub Actions
 
 ## License
 

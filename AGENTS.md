@@ -25,6 +25,7 @@ src/lib.rs             exposes serve(port)/serve_with_ready() for the desktop sh
                        (includes main.rs verbatim — keep doc comments `//`, not `//!`)
 static/index.html.tmpl the entire UI (HTML/CSS/vanilla JS), embedded via include_str!
 desktop/               Tauri shell: native window around the same server + UI
+.github/workflows/     tag-triggered macOS universal release build
 build-desktop.sh       macOS desktop build (.app + .dmg); generates the icon
 build-macos.sh         standalone binary (native or universal via lipo)
 ```
@@ -74,10 +75,10 @@ be injected via localStorage (`starbox.repos`, `starbox.source`) in a
 headless browser; check 1440px, 1024px, and 390px widths, plus triage
 overlay and select mode if touched.
 
-## Roadmap (not yet built)
+## Shipped
 
-Release binaries via GitHub Actions. Shipped: release
-feed/change inbox, GraphQL batch enrich, GitHub Lists write-back, MCP/CLI.
+macOS release binaries via GitHub Actions, release feed/change inbox,
+GraphQL batch enrich, GitHub Lists write-back, MCP/CLI.
 
 ## Workflow
 

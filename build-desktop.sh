@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Build the StarBox desktop app (native window, no browser).
 # macOS: produces StarBox.app + .dmg under desktop/src-tauri/target/release/bundle/
+# Usage: ./build-desktop.sh                         # native macOS architecture
+#        ./build-desktop.sh universal-apple-darwin  # Apple Silicon + Intel
 # Requires: Rust (rustup) and Xcode Command Line Tools on macOS.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -16,6 +18,25 @@ fi
 if ! command -v python3 >/dev/null; then
   echo "python3 is required to generate the app icon." >&2
   exit 1
+fi
+target="${1:-}"
+case "$target" in
+  ""|"universal-apple-darwin") ;;
+  *)
+    echo "Usage: $0 [universal-apple-darwin]" >&2
+    exit 2
+    ;;
+esac
+if [ "$target" = "universal-apple-darwin" ]; then
+  if [ "$(uname)" != "Darwin" ]; then
+    echo "Universal macOS builds require macOS." >&2
+    exit 1
+  fi
+  if ! command -v rustup >/dev/null; then
+    echo "rustup is required to add the universal build targets." >&2
+    exit 1
+  fi
+  rustup target add aarch64-apple-darwin x86_64-apple-darwin
 fi
 tauri_ver="$(cargo tauri --version 2>/dev/null || true)"
 case "$tauri_ver" in
@@ -99,8 +120,14 @@ PYEOF
 rm -rf desktop/src-tauri/icons/android desktop/src-tauri/icons/ios
 
 cd desktop/src-tauri
-cargo tauri build
+if [ -n "$target" ]; then
+  cargo tauri build --target "$target"
+  bundle="target/$target/release/bundle"
+else
+  cargo tauri build
+  bundle="target/release/bundle"
+fi
 echo
 echo "Done:"
-echo "  App: $(pwd)/target/release/bundle/macos/StarBox.app"
-echo "  DMG: $(pwd)/target/release/bundle/dmg/"
+echo "  App: $(pwd)/$bundle/macos/StarBox.app"
+echo "  DMG: $(pwd)/$bundle/dmg/"
