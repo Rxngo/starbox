@@ -144,14 +144,36 @@ fn open_external(url: &str) {
     }
 }
 
+/// Navigation inside the app window is limited to the local StarBox server.
+/// Other http(s) links open in the system browser instead of replacing the UI.
+fn local_app_url(raw: &str, port: u16) -> bool {
+    if raw == "about:blank" {
+        return true;
+    }
+    let origin = format!("http://127.0.0.1:{port}");
+    match raw.strip_prefix(&origin) {
+        Some(rest) => rest.is_empty() || rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('#'),
+        None => false,
+    }
+}
+
 /// Build the main StarBox window for the startup URL, or recreate it when
 /// macOS reopens the app with no visible windows.
-fn open_main_window(app: &tauri::AppHandle, url: &str) -> tauri::Result<()> {
+fn open_main_window(app: &tauri::AppHandle, url: &str, port: u16) -> tauri::Result<()> {
     let url = url.parse().expect("valid url");
     WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
         .title("StarBox")
         .inner_size(1280.0, 860.0)
         .min_inner_size(720.0, 520.0)
+        .on_navigation(move |url| {
+            let raw = url.as_str();
+            if local_app_url(raw, port) {
+                true
+            } else {
+                open_external(raw);
+                false
+            }
+        })
         .on_new_window(|url, _features| {
             open_external(url.as_str());
             tauri::webview::NewWindowResponse::Deny
@@ -206,7 +228,7 @@ fn main() {
                     ));
                 }
             });
-            open_main_window(app.handle(), &setup_url)?;
+            open_main_window(app.handle(), &setup_url, port)?;
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -216,7 +238,7 @@ fn main() {
             #[cfg(target_os = "macos")]
             {
                 if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event {
-                    let _ = open_main_window(app, &reopen_url);
+                    let _ = open_main_window(app, &reopen_url, port);
                 }
             }
             #[cfg(not(target_os = "macos"))]
@@ -226,7 +248,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::allowed_external_url;
+    use super::{allowed_external_url, local_app_url};
 
     #[test]
     fn allows_http_and_https_links() {
@@ -256,6 +278,25 @@ mod tests {
             "https://?q=1", "https://#frag", "https://example.com/\\evil",
         ] {
             assert_eq!(allowed_external_url(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn allows_only_local_app_origin() {
+        assert!(local_app_url("http://127.0.0.1:7878", 7878));
+        assert!(local_app_url("http://127.0.0.1:7878/", 7878));
+        assert!(local_app_url("http://127.0.0.1:7878/?starbox_token=abc", 7878));
+        assert!(local_app_url("http://127.0.0.1:7878/#section", 7878));
+        assert!(local_app_url("about:blank", 7878));
+        for bad in [
+            "http://127.0.0.1:7879/",
+            "http://127.0.0.1:7878.evil.com/",
+            "https://127.0.0.1:7878/",
+            "https://github.com/owner/repo",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+        ] {
+            assert!(!local_app_url(bad, 7878), "{bad}");
         }
     }
 

@@ -906,6 +906,20 @@ function readJSON(key, fallback){
   }
 }
 const plainObj = v => (v && typeof v === "object" && !Array.isArray(v)) ? v : {};
+// Inbox data can come from server state, imports, or localStorage. Drop
+// malformed entries so one bad value cannot break startup or the dialog.
+const normalizeInbox = v => {
+  const src = plainObj(v);
+  const validAt = at => (typeof at === "number" && Number.isFinite(at) && Number.isFinite(new Date(at).getTime()))
+    || (typeof at === "string" && Number.isFinite(Date.parse(at)));
+  const entries = (Array.isArray(src.entries) ? src.entries : [])
+    .filter(e => e && typeof e === "object" && !Array.isArray(e)
+      && typeof e.repo === "string" && typeof e.text === "string"
+      && typeof e.read === "boolean" && validAt(e.at))
+    .map(e => ({id: typeof e.id === "string" ? e.id : String(e.at) + ":" + e.repo + ":" + e.text,
+      repo: e.repo, text: e.text, at: e.at, read: e.read}));
+  return {entries, lastRelease: plainObj(src.lastRelease)};
+};
 const SYNC_KEYS = new Set(["starbox.repos","starbox.source","starbox.overrides",
   "starbox.personal","starbox.username","starbox.list","starbox.customCats","starbox.inbox","starbox.collections",
   "starbox.lastLoad","starbox.sourceKind"]);
@@ -1101,8 +1115,7 @@ async function adoptServerState(){
   if(!store("starbox.personal", JSON.stringify(personal))) cacheSaved = false;
   if(!store("starbox.customCats", JSON.stringify(customCats))) cacheSaved = false;
   if(data.inbox && typeof data.inbox === "object"){
-    inbox = {entries: Array.isArray(data.inbox.entries) ? data.inbox.entries : [],
-             lastRelease: plainObj(data.inbox.lastRelease)};
+    inbox = normalizeInbox(data.inbox);
     if(!store("starbox.inbox", JSON.stringify(inbox))) cacheSaved = false;
   }
   if(Array.isArray(data.collections)){
@@ -1145,8 +1158,7 @@ let customCats = (Array.isArray(storedCats) ? storedCats : [])
   .filter(c => typeof c === "string" && c && !CATEGORIES.includes(c));
 const allCats = () => [...CATEGORIES.slice(0, -1), ...customCats, "Other"];
 let personal = plainObj(readJSON("starbox.personal", {}));
-let inbox = (() => { const v = readJSON("starbox.inbox", {});
-  return {entries: Array.isArray(v.entries) ? v.entries : [], lastRelease: plainObj(v.lastRelease)}; })();
+let inbox = normalizeInbox(readJSON("starbox.inbox", {}));
 const storedCollections = readJSON("starbox.collections", []);
 let collections = (Array.isArray(storedCollections) ? storedCollections : [])
   .filter(c => c && typeof c.name === "string" && typeof c.query === "string");
@@ -1233,7 +1245,7 @@ const fmt = n => n >= 1e6 ? (n/1e6).toFixed(1).replace(/\.0$/,"") + "M"
   : n >= 1000 ? (n/1000).toFixed(n >= 10000 ? 0 : 1).replace(/\.0$/,"") + "k" : "" + n;
 const catOf = r => overrides[keyOf(r)] || overrides[r.full_name] || r.category;
 function ago(iso){
-  const t = Date.parse(iso || "");
+  const t = typeof iso === "number" ? iso : Date.parse(iso || "");
   if(!Number.isFinite(t)) return "";
   const d = (Date.now() - t) / 864e5;
   if(d < 0) return new Date(t).toLocaleDateString();
@@ -2304,8 +2316,7 @@ $("importFile").addEventListener("change", async e => {
     store("starbox.source", source);
     store("starbox.customCats", JSON.stringify(customCats));
     if(data.inbox && typeof data.inbox === "object"){
-      inbox = {entries: Array.isArray(data.inbox.entries) ? data.inbox.entries : [],
-               lastRelease: plainObj(data.inbox.lastRelease)};
+      inbox = normalizeInbox(data.inbox);
       store("starbox.inbox", JSON.stringify(inbox));
     }
     if(Array.isArray(data.collections)){
@@ -2718,7 +2729,7 @@ function openInbox(opts = {}){
         '<button class="inbox-row' + (e.read ? "" : " unread") + '" data-inbox-repo="' + esc(e.repo) + '">' +
         (e.read ? "" : '<span class="dot-unread"></span>') +
         "<span>" + esc(e.text) + '</span><span class="when" style="margin-left:auto">' +
-        ago(new Date(e.at).toISOString()) + "</span></button>").join("")
+        ago(e.at) + "</span></button>").join("")
     : '<p class="desc-full">Nothing yet. Mark projects Want to Try or Using It and ' +
       "new releases will land here, along with catalog changes on refresh.</p>";
   box.innerHTML = '<div class="inbox-card"><div style="display:flex;align-items:center;gap:8px">' +
@@ -3711,9 +3722,11 @@ document.addEventListener("keydown", e => {
   const triageOpen = $("triage").classList.contains("on");
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
   if(triageOpen){
+    const controlFocused = document.activeElement && document.activeElement.closest &&
+      document.activeElement.closest("button,a,input,select,textarea");
     if(e.key === "Escape") closeTriage();
     else if(["1","2","3","4"].includes(e.key)) triageSet(Object.keys(STATUSES)[Number(e.key) - 1]);
-    else if(e.key === "ArrowRight" || e.key === " "){ e.preventDefault(); triageIdx++; renderTriage(); }
+    else if(e.key === "ArrowRight" || (e.key === " " && !controlFocused)){ e.preventDefault(); triageIdx++; renderTriage(); }
     else if(e.key === "ArrowLeft" && triageIdx > 0){ triageIdx--; renderTriage(); }
     return;
   }

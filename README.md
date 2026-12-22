@@ -47,7 +47,8 @@ and statuses live in `~/.starbox/state.json` — a file you own.
 > and run it directly.
 
 Releases are built automatically when a version tag such as `v2.20.0` is
-pushed. The tag must match the version in `Cargo.toml`.
+pushed. The tag must match the version in `Cargo.toml`,
+`desktop/src-tauri/Cargo.toml`, and `desktop/src-tauri/tauri.conf.json`.
 
 ## Run it
 
@@ -64,9 +65,11 @@ The browser version prints a per-launch launch link that contains a session
 token. Open that link to connect the UI. The local API rejects calls without
 the token.
 
-Needs [Rust](https://rustup.rs) once. Both modes share the same server, UI,
-and `~/.starbox` state. A Finder-launched `.app` inherits no shell env —
-paste a token in the UI there instead of using `GITHUB_TOKEN` /
+Needs [Rust](https://rustup.rs) once, plus platform build tools for the
+desktop app (see [INSTALL.md](INSTALL.md)); on Windows, run
+`./build-desktop.sh` in Git Bash. Both modes share the same server, UI, and
+`~/.starbox` state. A Finder-launched `.app` inherits no shell env — paste a
+token in the UI there instead of using `GITHUB_TOKEN` /
 `STARBOX_GITHUB_CLIENT_ID`.
 
 ## Fill it
@@ -134,12 +137,14 @@ paste a token in the UI there instead of using `GITHUB_TOKEN` /
 - **No token:** 60 requests/hour per IP — fine for a small catalog or a
   modest list.
 - **With token:** 5,000 requests/hour — a full 4,000-star load takes 40
-  requests, so use a token for it.
+  requests, which leaves little room for release checks and pasted lists; use
+  a token for a full catalog.
 
 Pages are fetched four at a time to avoid GitHub's burst limits. In the
 sidebar, **GitHub Token → Create a token on GitHub** opens GitHub with the
 StarBox name filled in and the right boxes ticked (`user` for Sync Lists,
-`public_repo` for Unstar and Undo; tick nothing for a higher limit only).
+`public_repo` for Unstar and Undo; untick both boxes if you only want the
+higher rate limit).
 StarBox checks the token when you paste it. A token (pasted, OAuth device
 flow, or `GITHUB_TOKEN`) raises the limit to 5,000/hour. Tokens stay on your
 machine, sent only to `api.github.com`, and the env token is never used for

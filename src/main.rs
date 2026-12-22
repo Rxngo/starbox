@@ -117,13 +117,13 @@ fn state_version(obj: &Value) -> Option<u64> {
     obj.get("updated_at").and_then(value_version)
 }
 
-// Atomic state.json write (temp file + fsync + rename + dir fsync), 0600.
-fn write_state_atomic(dir: &std::path::Path, text: &str) -> std::io::Result<()> {
+// Atomic file write (temp file + fsync + rename + dir fsync), 0600.
+fn write_file_atomic(dir: &std::path::Path, name: &str, text: &str) -> std::io::Result<()> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos()).unwrap_or(0);
-    let tmp = dir.join(format!("state.json.tmp-{}-{nanos}", std::process::id()));
-    {
+    let tmp = dir.join(format!("{name}.tmp-{}-{nanos}", std::process::id()));
+    let result: std::io::Result<()> = (|| {
         use std::io::Write;
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create(true).truncate(true);
@@ -135,16 +135,22 @@ fn write_state_atomic(dir: &std::path::Path, text: &str) -> std::io::Result<()> 
         let mut f = opts.open(&tmp)?;
         f.write_all(text.as_bytes())?;
         let _ = f.sync_all();
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    }
-    std::fs::rename(&tmp, dir.join("state.json"))?;
-    #[cfg(unix)]
-    if let Ok(d) = std::fs::File::open(dir) { let _ = d.sync_all(); }
-    Ok(())
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        }
+        std::fs::rename(&tmp, dir.join(name))?;
+        #[cfg(unix)]
+        if let Ok(d) = std::fs::File::open(dir) { let _ = d.sync_all(); }
+        Ok(())
+    })();
+    if result.is_err() { let _ = std::fs::remove_file(&tmp); }
+    result
+}
+
+fn write_state_atomic(dir: &std::path::Path, text: &str) -> std::io::Result<()> {
+    write_file_atomic(dir, "state.json", text)
 }
 
 fn backup_state_in(dir: &std::path::Path) -> Option<Value> {
@@ -162,6 +168,32 @@ fn quarantine_corrupt_state(dir: &std::path::Path) {
     let quarantine = dir.join(format!("state.json.corrupt-{}-{nanos}", std::process::id()));
     let _ = std::fs::rename(dir.join("state.json"), &quarantine);
     eprintln!("Warning: corrupt state.json moved to {}", quarantine.display());
+}
+
+fn recover_quarantined_state(dir: &std::path::Path) -> Value {
+    // Quarantine corrupt state instead of silently treating it as empty (the
+    // next sync would overwrite whatever was in there), then recover the last
+    // good backup if there is one.
+    quarantine_corrupt_state(dir);
+    // Put the backup back as the primary so later writes are version-checked
+    // against the recovered state. Only when the corrupt file was really
+    // moved aside (never clobber it).
+    let quarantined = !dir.join("state.json").exists();
+    let backup_text = std::fs::read_to_string(dir.join("state.json.bak")).ok();
+    match backup_text.as_deref().and_then(parse_state_object) {
+        Some(mut v) => {
+            if quarantined {
+                if let Some(bak) = backup_text.as_deref() {
+                    let _ = write_state_atomic(dir, bak);
+                }
+            }
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("recovered".into(), json!(true));
+            }
+            v
+        }
+        None => json!({"empty": true}),
+    }
 }
 
 fn read_state() -> Value {
@@ -295,33 +327,18 @@ fn read_state_in(dir: &std::path::Path) -> Value {
             }
             None => {
                 clear_state_version_cache();
-                // Quarantine corrupt state instead of silently treating it as
-                // empty (the next sync would overwrite whatever was in there),
-                // then recover the last good backup if there is one.
-                quarantine_corrupt_state(dir);
-                // Put the backup back as the primary so later writes are
-                // version-checked against the recovered state. Only when the
-                // corrupt file was really moved aside (never clobber it).
-                let quarantined = !dir.join("state.json").exists();
-                match backup_state_in(dir) {
-                    Some(mut v) => {
-                        if quarantined {
-                            if let Ok(bak) = std::fs::read_to_string(dir.join("state.json.bak")) {
-                                let _ = write_state_atomic(dir, &bak);
-                            }
-                        }
-                        if let Some(obj) = v.as_object_mut() {
-                            obj.insert("recovered".into(), json!(true));
-                        }
-                        v
-                    }
-                    None => json!({"empty": true}),
-                }
+                recover_quarantined_state(dir)
             }
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             clear_state_version_cache();
             json!({"empty": true})
+        }
+        // Invalid UTF-8 is corrupt state too: quarantine it and restore the
+        // backup so later saves can succeed.
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            clear_state_version_cache();
+            recover_quarantined_state(dir)
         }
         // A read error is not "no state" — recover the backup, or say so,
         // or the UI would overwrite.
@@ -394,6 +411,8 @@ fn write_state_in(body: &str, dir: &std::path::Path) -> Result<Value, (u16, Stri
     let existing = match std::fs::read_to_string(&state_file) {
         Ok(text) => Some(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return Err((409,
+            "Saved state could not be read; reload to adopt it.".into())),
         Err(e) => return Err((500, format!("Could not read saved state: {e}"))),
     };
     let new_updated = match existing.as_deref().map(parse_state_object) {
@@ -419,17 +438,11 @@ fn write_state_in(body: &str, dir: &std::path::Path) -> Result<Value, (u16, Stri
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
-    // Keep the previous good copy as .bak, 0600. A corrupt primary never
-    // reaches this point, so the last good backup is never overwritten.
+    // Keep the previous good copy as .bak, 0600 and written atomically so a
+    // crash cannot destroy the only backup. A corrupt primary never reaches
+    // this point, so the last good backup is never overwritten.
     if let Some(prev) = existing.as_deref() {
-        let bak = dir.join("state.json.bak");
-        if std::fs::write(&bak, prev).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&bak, std::fs::Permissions::from_mode(0o600));
-            }
-        }
+        let _ = write_file_atomic(dir, "state.json.bak", prev);
     }
     write_state_atomic(dir, &parsed.to_string())
         .map_err(|e| (500, format!("Could not save state: {e}")))?;
@@ -679,18 +692,19 @@ fn parse_command(args: &[String]) -> Result<Command, String> {
 /// Strict argument parsing: a typo must never silently start the server or
 /// list the whole catalog. Errors exit 2 with usage (see main).
 fn parse_main_args(args: &[String], env_port: Option<&str>) -> Result<MainAction, String> {
-    let mut port: u16 = match env_port {
-        Some(v) if !v.trim().is_empty() => parse_port(v, "PORT")?,
-        _ => 7878,
+    let env_serve_port = || match env_port {
+        Some(v) if !v.trim().is_empty() => parse_port(v, "PORT"),
+        _ => Ok(7878),
     };
     let Some(first) = args.first() else {
-        return Ok(MainAction::Serve { port });
+        return Ok(MainAction::Serve { port: env_serve_port()? });
     };
     if ["search", "list", "show", "stats", "categories", "changes", "mcp"]
         .contains(&first.as_str())
     {
         return parse_command(args).map(MainAction::Run);
     }
+    let mut port: Option<u16> = None;
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -698,7 +712,7 @@ fn parse_main_args(args: &[String], env_port: Option<&str>) -> Result<MainAction
         match flag {
             "--port" | "-p" => {
                 let (v, n) = flag_value(args, i, flag)?;
-                port = parse_port(&v, "--port")?;
+                port = Some(parse_port(&v, "--port")?);
                 i = n;
             }
             "--version" | "-V" if arg == flag => return Ok(MainAction::Version),
@@ -707,6 +721,12 @@ fn parse_main_args(args: &[String], env_port: Option<&str>) -> Result<MainAction
             _ => return Err(format!("unknown command: {arg}")),
         }
     }
+    // Ambient PORT applies only when serving and no explicit --port was given;
+    // it must never break CLI, MCP, --version, or --help.
+    let port = match port {
+        Some(p) => p,
+        None => env_serve_port()?,
+    };
     Ok(MainAction::Serve { port })
 }
 
@@ -2129,7 +2149,14 @@ fn export_file(body: &str) -> Result<Value, (u16, String)> {
     loop {
         let path = if n == 1 { dir.join(filename) }
             else { dir.join(format!("{stem} ({n}).{ext}")) };
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&path) {
             Ok(mut f) => {
                 use std::io::Write;
                 if let Err(e) = f.write_all(content.as_bytes()) {
@@ -3404,6 +3431,12 @@ fn triaged_count(state: &Value) -> usize {
         .count()
 }
 
+/// Make untrusted catalog text safe to print on a terminal: control
+/// characters (newlines, tabs, ANSI/OSC escapes) become spaces.
+fn terminal_safe(s: &str) -> String {
+    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
 #[cfg(unix)]
 unsafe fn libc_signal_pipe() {
     // Rust ignores SIGPIPE; restore default so `starbox list | head`
@@ -3428,10 +3461,10 @@ fn cli(cmd: &Command) -> i32 {
             }
             for hit in hits {
                 println!("{}  ★{}  [{}]  {}",
-                    hit["full_name"].as_str().unwrap_or(""),
+                    terminal_safe(hit["full_name"].as_str().unwrap_or("")),
                     hit["stars"].as_u64().unwrap_or(0),
-                    hit["category"].as_str().unwrap_or(""),
-                    hit["description"].as_str().unwrap_or(""));
+                    terminal_safe(hit["category"].as_str().unwrap_or("")),
+                    terminal_safe(hit["description"].as_str().unwrap_or("")));
             }
             0
         }
@@ -3451,9 +3484,9 @@ fn cli(cmd: &Command) -> i32 {
                 .take(*limit)
             {
                 println!("{}  ★{}  [{}]",
-                    repo.get("full_name").and_then(|v| v.as_str()).unwrap_or(""),
+                    terminal_safe(repo.get("full_name").and_then(|v| v.as_str()).unwrap_or("")),
                     repo.get("stars").and_then(|v| v.as_u64()).unwrap_or(0),
-                    category_for(&state, repo));
+                    terminal_safe(category_for(&state, repo)));
             }
             0
         }
@@ -3465,17 +3498,19 @@ fn cli(cmd: &Command) -> i32 {
                     println!("{}", serde_json::to_string_pretty(&repo_summary(&state, r)).unwrap());
                     0
                 }
-                None => { eprintln!("Not in your catalog: {name}"); 1 }
+                None => { eprintln!("Not in your catalog: {}", terminal_safe(&name)); 1 }
             }
         }
         Command::Categories => {
-            for (cat, n) in category_counts(&state) { println!("{cat}: {n}"); }
+            for (cat, n) in category_counts(&state) {
+                println!("{}: {n}", terminal_safe(&cat));
+            }
             0
         }
         Command::Stats => {
             println!("{} projects · {} triaged · source: {}",
                 repos.len(), triaged_count(&state),
-                state.get("source").and_then(|v| v.as_str()).unwrap_or(""));
+                terminal_safe(state.get("source").and_then(|v| v.as_str()).unwrap_or("")));
             0
         }
         Command::Changes => {
@@ -3484,7 +3519,7 @@ fn cli(cmd: &Command) -> i32 {
             if entries.is_empty() { println!("No changes recorded."); }
             for e in entries.iter().take(30) {
                 println!("{}{}", if e.get("read").and_then(|r| r.as_bool()).unwrap_or(false) { "  " } else { "● " },
-                    e.get("text").and_then(|t| t.as_str()).unwrap_or(""));
+                    terminal_safe(e.get("text").and_then(|t| t.as_str()).unwrap_or("")));
             }
             0
         }
@@ -3783,6 +3818,40 @@ mod tests {
     }
 
     #[test]
+    fn state_invalid_utf8_recovers_and_saves() {
+        let dir = temp_dir("utf8");
+        let out = write_state_in(r#"{"repos":[],"source":"first"}"#, &dir).unwrap();
+        let v1 = out["updated_at"].as_u64().unwrap();
+        let out = write_state_in(&format!(r#"{{"repos":[],"base_updated_at":{v1},"source":"second"}}"#), &dir).unwrap();
+        let v2 = out["updated_at"].as_u64().unwrap();
+        // Invalid UTF-8 is corrupt state: writes are refused, the bad file is
+        // quarantined, and the backup is restored as the primary.
+        let bad = [0xff, 0xfe, 0x00];
+        std::fs::write(dir.join("state.json"), bad).unwrap();
+        assert_eq!(write_state_in(&format!(r#"{{"repos":[],"base_updated_at":{v2},"source":"overwrite"}}"#), &dir).unwrap_err().0, 409);
+        assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), bad);
+        let recovered = read_state_in(&dir);
+        assert_eq!(recovered["recovered"], true);
+        assert_eq!(recovered["source"], "first");
+        assert_eq!(recovered["updated_at"], v1);
+        assert!(std::fs::read_dir(&dir).unwrap().flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("state.json.corrupt-")));
+        let restored = parse_state_object(&std::fs::read_to_string(dir.join("state.json")).unwrap()).unwrap();
+        assert_eq!(restored["source"], "first");
+        // A later save succeeds against the recovered state.
+        let saved = write_state_in(&format!(r#"{{"repos":[],"base_updated_at":{v1},"source":"after"}}"#), &dir).unwrap();
+        assert!(saved["updated_at"].as_u64().unwrap() > v1);
+        assert_eq!(read_state_in(&dir)["source"], "after");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn terminal_safe_strips_control_characters() {
+        assert_eq!(terminal_safe("ok\nnext\u{1b}[31m\t"), "ok next [31m ");
+        assert_eq!(terminal_safe("plain"), "plain");
+    }
+
+    #[test]
     fn state_version_read_is_lightweight_and_matches_guard() {
         let dir = temp_dir("version");
         assert_eq!(read_state_version_in(&dir), 0);
@@ -4004,6 +4073,14 @@ mod tests {
                    MainAction::Serve { port: 9000 });
         assert_eq!(parse_main_args(&args(&["-p", "9001"]), Some("8000")).unwrap(),
                    MainAction::Serve { port: 9001 });
+        // Ambient PORT must not break one-shot commands or override --port.
+        assert_eq!(parse_main_args(&args(&["--version"]), Some("0")).unwrap(), MainAction::Version);
+        assert_eq!(parse_main_args(&args(&["--help"]), Some("0")).unwrap(), MainAction::Help);
+        assert_eq!(parse_main_args(&args(&["search", "x"]), Some("notaport")).unwrap(),
+                   MainAction::Run(Command::Search { query: "x".into() }));
+        assert_eq!(parse_main_args(&args(&["--port", "9000"]), Some("notaport")).unwrap(),
+                   MainAction::Serve { port: 9000 });
+        assert!(parse_main_args(&[], Some("0")).is_err());
         for bad in [&["bogus"][..], &["--bogus"][..], &["--port"][..],
                     &["--port", "abc"][..], &["--port=0"][..], &["--port", "99999"][..],
                     &["list", "--bogus"][..], &["list", "--limit"][..],
