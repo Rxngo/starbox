@@ -692,7 +692,7 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
     }
     // Write endpoints never inherit the env token: a local process that can
     // reach this port must not gain star-write power it doesn't hold.
-    let is_write = matches!(path.as_str(), "/api/unstar" | "/api/lists-sync");
+    let is_write = matches!(path.as_str(), "/api/unstar" | "/api/restar" | "/api/lists-sync");
     let token = match parse_token_header(header_value(&req, "x-github-token").as_deref()) {
         Ok(Some(t)) => Some(t),
         Ok(None) if !is_write => env_token(),
@@ -739,12 +739,12 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
             read_json_body(&mut req, 16_000_000, "That export is too large (16 MB max).")
                 .and_then(|body| export_file(&body)).map(json_response)
         }
-        (Method::Post, "/api/unstar") | (Method::Post, "/api/lists-sync") => {
+        (Method::Post, "/api/unstar") | (Method::Post, "/api/restar") | (Method::Post, "/api/lists-sync") => {
             read_json_body(&mut req, 1_000_000, "That request is too large (1 MB max).")
-                .and_then(|body| if path == "/api/unstar" {
-                    unstar(&body, token.as_deref())
-                } else {
-                    lists_sync(&body, token.as_deref())
+                .and_then(|body| match path.as_str() {
+                    "/api/unstar" => unstar(&body, token.as_deref()),
+                    "/api/restar" => restar(&body, token.as_deref()),
+                    _ => lists_sync(&body, token.as_deref()),
                 }).map(json_response)
         }
         (Method::Post, "/api/releases") => {
@@ -756,7 +756,7 @@ fn handle(mut req: tiny_http::Request, cache: Cache) {
                 .and_then(|body| enrich(&body, token.as_deref(), &cache)).map(json_response)
         }
         (_, "/") | (_, "/index.html") | (_, "/api/health") | (_, "/api/starred")
-        | (_, "/api/detail") | (_, "/api/enrich") | (_, "/api/releases") | (_, "/api/unstar") | (_, "/api/lists-sync") | (_, "/api/export") | (_, "/api/state")
+        | (_, "/api/detail") | (_, "/api/enrich") | (_, "/api/releases") | (_, "/api/unstar") | (_, "/api/restar") | (_, "/api/lists-sync") | (_, "/api/export") | (_, "/api/state")
         | (_, "/api/oauth/status") | (_, "/api/oauth/start") | (_, "/api/oauth/poll") | (_, "/api/token-check") | (_, "/api/theme-link") | (_, "/logo.svg") => {
             Err((405, "Method not allowed.".into()))
         }
@@ -1653,11 +1653,9 @@ fn graphql(token: &str, query: &str, variables: Value)
     Ok((json!({}), errors))
 }
 
-/// POST /api/unstar {"repos": ["owner/repo", ...]} — needs a classic token
-/// with `public_repo` (star-write) scope.
-fn unstar(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
-    let token = token.ok_or((401,
-        "Unstarring needs a classic GitHub token with the public_repo box ticked. Add one under GitHub Token in the sidebar.".to_string()))?;
+/// Parse {"repos": ["owner/repo", ...]} for star writes: valid repo names,
+/// capped at 200 per request, plus how many were dropped by the cap.
+fn star_write_names(body: &str) -> Result<(Vec<String>, usize), (u16, String)> {
     let parsed: Value = serde_json::from_str(body)
         .map_err(|_| (400, "Send JSON like {\"repos\": [\"owner/repo\"]}".to_string()))?;
     let all_names: Vec<String> = parsed.get("repos").and_then(|v| v.as_array())
@@ -1668,6 +1666,51 @@ fn unstar(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
     if names.is_empty() {
         return Err((400, "No valid repos given.".into()));
     }
+    Ok((names, truncated))
+}
+
+/// POST /api/unstar {"repos": ["owner/repo", ...]} — needs a classic token
+/// with `public_repo` (star-write) scope.
+fn unstar(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
+    write_stars(body, token, false)
+}
+
+/// POST /api/restar {"repos": ["owner/repo", ...]} — Undo for Unstar:
+/// stars the repos on GitHub again. Needs the same token scope as unstar.
+fn restar(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
+    write_stars(body, token, true)
+}
+
+/// Send one star write for `url`: PUT to star, DELETE to unstar.
+fn send_star_write(agent: &ureq::Agent, url: &str, token: &str, star: bool)
+    -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    let ua = concat!("StarBox/", env!("CARGO_PKG_VERSION"));
+    let auth = format!("Bearer {}", token.trim());
+    if star {
+        agent.put(url)
+            .header("User-Agent", ua)
+            .header("Authorization", &auth)
+            .header("Accept", "application/vnd.github+json")
+            .send_empty()
+    } else {
+        agent.delete(url)
+            .header("User-Agent", ua)
+            .header("Authorization", &auth)
+            .header("Accept", "application/vnd.github+json")
+            .call()
+    }
+}
+
+/// Star (`star = true`, PUT) or unstar (`star = false`, DELETE) each repo for
+/// the signed-in user. GitHub answers 204 on success. Chunks of 8 run in
+/// parallel, so a bulk Undo stays quick without tripping GitHub's burst limits.
+fn write_stars(body: &str, token: Option<&str>, star: bool) -> Result<Value, (u16, String)> {
+    let token = token.ok_or((401, if star {
+        "Undoing an Unstar needs a classic GitHub token with the public_repo box ticked. Add one under GitHub Token in the sidebar.".to_string()
+    } else {
+        "Unstarring needs a classic GitHub token with the public_repo box ticked. Add one under GitHub Token in the sidebar.".to_string()
+    }))?;
+    let (names, truncated) = star_write_names(body)?;
     let mut done = 0usize;
     let mut errors: Vec<Value> = Vec::new();
     for chunk in names.chunks(8) {
@@ -1676,12 +1719,7 @@ fn unstar(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
                 scope.spawn(move || {
                     let agent = agent();
                     let url = format!("https://api.github.com/user/starred/{name}");
-                    match agent.delete(&url)
-                        .header("User-Agent", concat!("StarBox/", env!("CARGO_PKG_VERSION")))
-                        .header("Authorization", &format!("Bearer {}", token.trim()))
-                        .header("Accept", "application/vnd.github+json")
-                        .call()
-                    {
+                    match send_star_write(&agent, &url, token, star) {
                         Ok(resp) if resp.status().as_u16() == 204 => Ok(()),
                         Ok(resp) => Err(json!({"input": name,
                             "error": format!("GitHub API error {}. Token may lack star-write scope.", resp.status().as_u16())})),
@@ -1695,7 +1733,11 @@ fn unstar(body: &str, token: Option<&str>) -> Result<Value, (u16, String)> {
             match r { Ok(()) => done += 1, Err(e) => errors.push(e) }
         }
     }
-    Ok(json!({"unstarred": done, "errors": errors, "truncated": truncated}))
+    if star {
+        Ok(json!({"starred": done, "errors": errors, "truncated": truncated}))
+    } else {
+        Ok(json!({"unstarred": done, "errors": errors, "truncated": truncated}))
+    }
 }
 
 /// POST /api/lists-sync {"items": [{"repo": "owner/repo", "category": "AI & ML"}]}
@@ -3384,6 +3426,25 @@ mod tests {
         assert_eq!(link_last_page("<https://api.github.com/x?per_page=100>; rel=\"last\""), None);
         assert_eq!(link_last_page("<https://api.github.com/x?page=7>; rel=\"last\""), Some(7));
         assert_eq!(link_last_page("<https://api.github.com/x?page=0>; rel=\"last\""), None);
+    }
+
+    #[test]
+    fn star_writes_validate_and_need_token() {
+        let body = r#"{"repos":["owner/a","not a repo","owner/b"]}"#;
+        assert_eq!(star_write_names(body).unwrap(),
+                   (vec!["owner/a".to_string(), "owner/b".to_string()], 0));
+        assert_eq!(star_write_names("not json").unwrap_err().0, 400);
+        assert_eq!(star_write_names("{}").unwrap_err().0, 400);
+        let many: Vec<String> = (0..205).map(|i| format!("\"owner/r{i}\"")).collect();
+        let capped = format!("{{\"repos\":[{}]}}", many.join(","));
+        let (names, truncated) = star_write_names(&capped).unwrap();
+        assert_eq!((names.len(), truncated), (200, 5));
+        // Unstar and its Undo both refuse to run without a UI token.
+        assert!(unstar(body, None).unwrap_err().1.contains("Unstarring needs"));
+        let (code, msg) = restar(body, None).unwrap_err();
+        assert_eq!(code, 401);
+        assert!(msg.contains("Undoing an Unstar needs"));
+        assert_eq!(restar("not json", Some("token")).unwrap_err().0, 400);
     }
 
     #[test]

@@ -14,32 +14,34 @@
      4px grid. Direction: a calm, exact, nocturnal catalog for saved projects. */
   :root{
     color-scheme:dark;
-    /* One neutral graphite ramp, no blue cast. Chrome layers share --chrome
-       (the --bg color at 86%) so sidebar, toolbar, filter bar and content
-       read as one color; cards and raised controls step up from it. */
-    --hover:#1d1d20;--hover-raised:#2d2d31;--danger:#e08a8a;
-    --bg:#111113; --deep:#0b0b0d; --card:#171719; --raised:#232326;
-    --chrome:rgba(17,17,19,.86);
-    --line:rgba(238,240,245,.08);
-    --text:#f0f0f3; --secondary:#b4b6bc; --muted:#8c8e95;
-    --accent:#f2c230; --accent-text:var(--accent);
+    /* Dark palette: Ubuntu Color VSCode Deep Dark from vscodethemes.com,
+       mapped by themeFromVSCode in the script (raised controls use the
+       theme's inactive-tab gray). Chrome layers share --chrome (the --bg
+       color at 86%) so sidebar, toolbar, filter bar and content read as one
+       color; cards and raised controls step up from it. */
+    --hover:#2e2e2f;--hover-raised:#383838;--danger:#e08a8a;
+    --bg:#121213; --deep:#0e0e0f; --card:#252526; --raised:#2d2d2d;
+    --chrome:rgba(18,18,19,.86);
+    --line:rgba(237,255,255,.1);
+    --text:#edffff; --secondary:#b6c4c4; --muted:#8d9595;
+    --accent:#ed8241; --accent-text:var(--accent);
     /* Shared effect and state tokens. Dark sets the values; the light theme
        below overrides only tokens, never single rules. */
     --selection-bg:var(--accent); --selection-fg:#111113;
-    --btn-bg:#eef0f5; --btn-fg:#111113; --btn-border:rgba(255,255,255,.35);
+    --btn-bg:#ed8241; --btn-fg:#111113; --btn-border:rgba(17,17,19,.28);
     --btn-shadow:inset 0 1px 0 rgba(255,255,255,.12);
-    --btn-hover-bg:#b7410e; --btn-hover-fg:#fff;
+    --btn-hover-bg:#ef9158; --btn-hover-fg:#111113;
     --btn-danger-fg:#ff8f87; --btn-danger-hover-bg:rgba(255,95,87,.14);
-    --wash:rgba(238,240,245,.05); --cat-hover-bg:rgba(238,240,245,.06);
-    --line-hover:rgba(238,240,245,.16); --card-hover-line:rgba(238,240,245,.16);
-    --topic-hover-line:rgba(238,240,245,.22);
+    --wash:rgba(237,255,255,.06); --cat-hover-bg:rgba(237,255,255,.06);
+    --line-hover:rgba(237,255,255,.18); --card-hover-line:rgba(237,255,255,.18);
+    --topic-hover-line:rgba(237,255,255,.26);
     --edge-hi:rgba(255,255,255,.08);
     --seg-on-bg:var(--raised); --seg-on-shadow:inset 0 1px 0 var(--edge-hi);
     --lead-ring:inset 0 0 0 1px rgba(255,255,255,.6); --lead-tint:transparent;
-    --picked-line:rgba(242,194,48,.55); --picked-pick-bg:rgba(242,194,48,.18);
-    --picked-pick-line:rgba(242,194,48,.6);
-    --toast-err-border:rgba(229,72,77,.45); --toast-err-fg:#f1c9c9;
-    --toast-ok-border:rgba(76,195,138,.45); --toast-ok-fg:#c9e8d8;
+    --picked-line:rgba(237,130,65,.55); --picked-pick-bg:rgba(237,130,65,.18);
+    --picked-pick-line:rgba(237,130,65,.6);
+    --toast-err-border:rgba(229,72,77,.45); --toast-err-fg:#ea6c70;
+    --toast-ok-border:rgba(76,195,138,.45); --toast-ok-fg:#4cc38a;
     --error-border:rgba(229,72,77,.4);
     --health-ok:#4cc38a; --health-quiet:#d8a13a; --health-bad:#e5484d;
     --scrim:rgba(0,0,0,.6);
@@ -48,9 +50,9 @@
     --shadow-inbox:0 24px 64px rgba(0,0,0,.5);
     --shadow-triage:0 32px 80px rgba(0,0,0,.55);
     --shadow-bulkbar:0 12px 40px rgba(0,0,0,.45);
-    --icon-select:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238c8e95' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-    --icon-search:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238c8e95' stroke-width='1.75' stroke-linecap='round'%3E%3Ccircle cx='10.5' cy='10.5' r='6.5'/%3E%3Cpath d='M15.5 15.5 21 21'/%3E%3C/svg%3E");
-    --icon-clear:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238c8e95' stroke-width='1.75' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M18 6L6 18'/%3E%3C/svg%3E");
+    --icon-select:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238d9595' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    --icon-search:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238d9595' stroke-width='1.75' stroke-linecap='round'%3E%3Ccircle cx='10.5' cy='10.5' r='6.5'/%3E%3Cpath d='M15.5 15.5 21 21'/%3E%3C/svg%3E");
+    --icon-clear:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238d9595' stroke-width='1.75' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M18 6L6 18'/%3E%3C/svg%3E");
     --ease:cubic-bezier(0.22,1,0.36,1);
     --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
     /* Alignment system: one inset per region, 4px spacing grid.
@@ -229,7 +231,7 @@
     text-align:center;padding:24px}
   @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
   @media (prefers-contrast: more){
-    :root{--line:rgba(238,240,245,.28);--muted:#b0b2b9;--secondary:#d0d2d8}
+    :root{--line:rgba(237,255,255,.28);--muted:#aeb9b9;--secondary:#d2dddd}
   }
   .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
   .saved{color:var(--muted);font-size:12px;font-family:var(--mono);margin-left:8px}
@@ -578,9 +580,11 @@
     .op-row button{min-width:0}
   }
 
-  /* ===== Theme dialog: picker cards, accent control, VS Code JSON import ===== */
+  /* ===== Theme dialog: picker cards, VS Code JSON import ===== */
   .theme-card{width:min(720px,100%)}
   .theme-card h2{font-size:20px;line-height:24px}
+  .theme-head{display:flex;align-items:center;gap:8px;margin-bottom:16px}
+  .theme-head h2{margin:0}
   .theme-card h3{font-size:12px;font-weight:500;
     color:var(--muted);margin:20px 0 8px;line-height:16px}
   .theme-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px}
@@ -623,13 +627,6 @@
     display:inline-flex;align-items:center;justify-content:center;cursor:pointer;z-index:1}
   .theme-del:hover{color:var(--danger);border-color:var(--line-hover)}
   .theme-del .ico{width:12px;height:12px;margin-left:0}
-  .theme-accent{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-  #accentInput{width:40px;height:32px;flex:none;padding:2px;cursor:pointer;
-    background:var(--deep);border:1px solid var(--line);border-radius:8px}
-  #accentInput:hover{border-color:var(--line-hover)}
-  #accentInput::-webkit-color-swatch-wrapper{padding:0}
-  #accentInput::-webkit-color-swatch{border:0;border-radius:5px}
-  .theme-accent-val{font-family:var(--mono);font-size:13px;color:var(--secondary)}
   .theme-hint{color:var(--muted);font-size:12px;line-height:17px;margin:8px 0 0}
   .theme-import-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}
   #themeText{min-height:76px;margin-top:8px;display:block}
@@ -722,7 +719,7 @@
         <div class="token-msg" id="tokenMsg" role="status" aria-live="polite"></div>
         <details class="token-manual">
           <summary>Doing it by hand?</summary>
-          <p>On GitHub, open <b>Settings → Developer settings → Personal access tokens → Tokens (classic)</b> and click <b>Generate new token (classic)</b>. Pick Tokens (classic), not Fine-grained tokens. Tick <b>user</b> (for Sync Lists) and <b>public_repo</b> (a write scope on public repos, used only for Unstar). For loading only, tick nothing.</p>
+          <p>On GitHub, open <b>Settings → Developer settings → Personal access tokens → Tokens (classic)</b> and click <b>Generate new token (classic)</b>. Pick Tokens (classic), not Fine-grained tokens. Tick <b>user</b> (for Sync Lists) and <b>public_repo</b> (a write scope on public repos, used only for Unstar and Undo). For loading only, tick nothing.</p>
         </details>
         <div id="oauthRow" hidden>
           <button class="btn ghost" id="oauthBtn" type="button" style="margin-top:8px">Connect GitHub</button>
@@ -1119,7 +1116,7 @@ function nextToast(){
   }
   // Queued messages get a shorter slot so the queue drains.
   const slot = toastQueue.length ? 4000 : (item.ok ? 3500 : 14000);
-  t._h = setTimeout(advance, item.action ? Math.max(slot, 8000) : slot);
+  t._h = setTimeout(advance, item.action ? Math.max(slot, 14000) : slot);
   t.onclick = advance;
 }
 // ---------- Shared modal helper: focus trap, background inert, scroll
@@ -1765,7 +1762,10 @@ async function openDrawer(fullName){
     '<label for="dNote">Why did you star this?</label>' +
     '<textarea id="dNote" placeholder="What it is for, what to try, what it replaces…">' + esc(pers.note || "") + "</textarea>" +
     '<div id="drawerDetail"><div class="loading"><span class="spin"></span>Loading README and latest release…</div></div>';
-  $("dUnstar").onclick = async () => { await unstarRepos([r]);
+  $("dUnstar").onclick = async () => {
+    // Save pending note/status/tag edits first so Undo can bring them back.
+    if(flushDrawerSave) flushDrawerSave();
+    await unstarRepos([r]);
     if(!repos.includes(r)){
       // Repo is gone: suppress the close-flush so it doesn't recreate a
       // personal entry for a project no longer in the catalog.
@@ -1811,9 +1811,9 @@ async function openDrawer(fullName){
     $("drawerDetail").innerHTML =
       (data.release && data.release.tag
         ? "<h4>Latest release</h4><div class=\"release\"><b>" + esc(data.release.tag) + "</b> · " +
-          ago(data.release.published_at) +
-          (releaseUrl ? ' · <a href="' + esc(releaseUrl) +
-            '" target="_blank" rel="noopener">release notes</a>' : "") + "</div>" 
+          ago(data.release.published_at) + "</div>" +
+          (releaseUrl ? '<div class="row" style="margin-top:10px"><a class="btn small" href="' +
+            esc(releaseUrl) + '" target="_blank" rel="noopener">Newest Release' + ICON_ARROW + "</a></div>" : "")
         : "") +
       "<h4>Get it</h4>" + cmds.map(c =>
         '<div class="cmd"><code title="' + esc(c) + '">' + esc(c) + '</code><button class="btn ghost small" data-copy="' +
@@ -2316,10 +2316,108 @@ window.addEventListener("resize", () => {
     document.documentElement.style.setProperty("--bulkbar-h", bar.offsetHeight + "px");
 });
 
-// ---------- GitHub write-back: unstar + Lists sync ----------
-let unstarInFlight = false;
+// ---------- GitHub write-back: unstar (+ Undo) + Lists sync ----------
+let unstarInFlight = false, restarInFlight = false;
+// Put unstarred repos back where they were, and restore the notes/tags/status
+// the drawer deletes when it unstars a project.
+function restoreUnstarred(removed, snapshot){
+  const have = new Set(repos.map(r => r.full_name));
+  const back = removed.filter(r => !have.has(r.full_name))
+    .sort((a,b) => snapshot.index.get(a.full_name) - snapshot.index.get(b.full_name));
+  for(const r of back){
+    const i = snapshot.index.get(r.full_name);
+    if(Number.isFinite(i)) repos.splice(Math.min(i, repos.length), 0, r);
+    else repos.push(r);
+  }
+  let restoredNotes = false;
+  for(const [k, v] of Object.entries(snapshot.personal)){
+    if(!personal[k]){ personal[k] = v; restoredNotes = true; }
+  }
+  if(restoredNotes) store("starbox.personal", JSON.stringify(personal));
+  if(back.length) store("starbox.repos", JSON.stringify(repos));
+  if(back.length || restoredNotes) render();
+  return back.length;
+}
+async function undoUnstar(removed, snapshot, label = "Undo"){
+  if(!removed.length) return;
+  // Never drop the snapshot: if another star write is running, offer the
+  // same action again instead of returning silently.
+  if(restarInFlight || unstarInFlight)
+    return toast("Another star change is still running. " + label + " is still available when it finishes.",
+      false, {label, fn: () => undoUnstar(removed, snapshot, label)});
+  if(!$("token").value.trim())
+    return toast("Undoing an Unstar needs a classic GitHub token with the public_repo box ticked. Add one under GitHub Token in the sidebar.");
+  restarInFlight = true;
+  const done = new Set(); const failures = [];
+  const restore = () => restoreUnstarred(removed.filter(r => done.has(r.full_name)), snapshot);
+  const retryFor = () => {
+    const left = removed.filter(r => !done.has(r.full_name));
+    return left.length ? {label: "Try Again", fn: () => undoUnstar(left, snapshot, "Try Again")} : null;
+  };
+  try{
+    for(let i = 0; i < removed.length; i += 200){
+      const chunk = removed.slice(i, i + 200);
+      const res = await fetch("/api/restar", {method: "POST", headers: headers(),
+        body: JSON.stringify({repos: chunk.map(r => r.full_name)})});
+      const data = await res.json();
+      if(!res.ok || data.error) throw new Error(data.error || ("HTTP " + res.status));
+      const chunkFailed = new Set((data.errors || []).map(e => e.input));
+      chunk.forEach(r => { if(!chunkFailed.has(r.full_name)) done.add(r.full_name); });
+      failures.push(...(data.errors || []));
+    }
+    const back = restore();
+    const failedText = failures.slice(0,2).map(e => e.input + " — " + e.error).join(" · ");
+    // A failure can be transient (network, GitHub hiccup): offer a retry for
+    // the repos that are still unstarred.
+    const retry = retryFor();
+    if(!failures.length)
+      toast(back ? "Restored " + back + " project(s) and starred them on GitHub again."
+                : "Starred " + done.size + " project(s) on GitHub again.", true);
+    else if(!done.size)
+      toast("Could not star the project(s) again: " + failedText, false, retry);
+    else
+      toast((back ? "Restored " + back + " project(s) and starred them on GitHub again. "
+                  : "Starred " + done.size + " project(s) on GitHub again. ") +
+        failures.length + " could not be restored: " + failedText, false, retry);
+  }catch(e){
+    const back = restore();
+    const retry = retryFor();
+    if(done.size) toast((back ? "Restored " + back + " project(s)" :
+      "Starred " + done.size + " project(s) again") + ", then hit an error: " + e.message, false, retry);
+    else toast(e.message, false, retry);
+  }finally{ restarInFlight = false; }
+}
+function finishUnstar(done, failures, confirmed, errorNote){
+  // Snapshot before the repos leave: objects, their positions, and the
+  // personal layer the drawer is about to delete, so Undo restores them all.
+  const removed = repos.filter(r => confirmed.has(r.full_name));
+  const index = new Map();
+  repos.forEach((r, i) => index.set(r.full_name, i));
+  const personalSnap = {};
+  for(const r of removed){
+    for(const k of new Set([keyOf(r), r.full_name])){
+      if(personal[k]) personalSnap[k] = JSON.parse(JSON.stringify(personal[k]));
+    }
+  }
+  repos = repos.filter(r => !confirmed.has(r.full_name));
+  selected.clear();
+  store("starbox.repos", JSON.stringify(repos));
+  const action = removed.length
+    ? {label: "Undo", fn: () => undoUnstar(removed, {index, personal: personalSnap})} : null;
+  const text = errorNote
+    ? "Unstarred " + confirmed.size + " project(s)" + errorNote
+    : "Unstarred " + done + " project(s)." +
+      (failures.length ? " " + failures.length + " failed: " +
+        failures.slice(0,2).map(e => e.input + " — " + e.error).join(" · ") : "");
+  toast(text, !errorNote && failures.length === 0, action);
+  render();
+}
 async function unstarRepos(list){
-  if(!list.length || unstarInFlight) return;
+  if(!list.length) return;
+  // Same rule as Undo: never drop the click silently while another star
+  // write is running.
+  if(unstarInFlight || restarInFlight)
+    return toast("Another star change is still running. Click Unstar again when it finishes.");
   if(!$("token").value.trim())
     return toast("Unstarring needs a classic GitHub token with the public_repo box ticked. Add one under GitHub Token in the sidebar.");
   if(!confirm("Unstar " + list.length + " project(s) on GitHub? They'll leave your catalog too."))
@@ -2338,23 +2436,11 @@ async function unstarRepos(list){
       const chunkFailed = new Set((data.errors || []).map(e => e.input));
       chunk.forEach(r => { if(!chunkFailed.has(r.full_name)) confirmed.add(r.full_name); });
     }
-    repos = repos.filter(r => !confirmed.has(r.full_name));
-    selected.clear();
-    store("starbox.repos", JSON.stringify(repos));
-    toast("Unstarred " + done + " project(s)." +
-      (failures.length ? " " + failures.length + " failed: " +
-        failures.slice(0,2).map(e => e.input + " — " + e.error).join(" · ") : ""),
-      failures.length === 0);
-    render();
+    finishUnstar(done, failures, confirmed);
   }catch(e){
     // Earlier chunks may already be unstarred on GitHub — reflect that.
-    if(confirmed.size){
-      repos = repos.filter(r => !confirmed.has(r.full_name));
-      selected.clear();
-      store("starbox.repos", JSON.stringify(repos));
-      render();
-      toast("Unstarred " + confirmed.size + " project(s), then hit an error: " + e.message);
-    }else toast(e.message);
+    if(confirmed.size) finishUnstar(confirmed.size, failures, confirmed, ", then hit an error: " + e.message);
+    else toast(e.message);
   }finally{ unstarInFlight = false; }
 }
 $("listsBtn").onclick = async () => {
@@ -2799,16 +2885,16 @@ function openHelp(){
 function closeHelp(){ closeModal($("help")); }
 $("helpBtn").onclick = openHelp;
 
-// ---------- Themes: StarBox Dark/Light, custom accent, and local VS Code
-// color-theme JSON import. Saved in this browser only; dark is the default.
+// ---------- Themes: StarBox Dark/Light and local VS Code color-theme JSON
+// import. Saved in this browser only; dark is the default.
 // Old "dark"/"light" values in starbox.theme still work.
 const THEME_KEY = "starbox.theme";
 const THEME_IMPORTED_KEY = "starbox.importedThemes";
 const THEME_MAX_IMPORTED = 30;
 // Base colors for the two built-in themes (mirror :root and the light block).
 const THEME_BASE = {
-  dark: {bg:"#111113", deep:"#0b0b0d", card:"#171719", raised:"#232326", text:"#f0f0f3",
-    secondary:"#b4b6bc", muted:"#8c8e95", accent:"#f2c230", btnBg:"#eef0f5", btnFg:"#111113",
+  dark: {bg:"#121213", deep:"#0e0e0f", card:"#252526", raised:"#2d2d2d", text:"#edffff",
+    secondary:"#b6c4c4", muted:"#8d9595", accent:"#ed8241", btnBg:"#ed8241", btnFg:"#111113",
     danger:"#e08a8a"},
   light: {bg:"#f4f4f5", deep:"#ececef", card:"#ffffff", raised:"#e3e3e7", text:"#18181b",
     secondary:"#4a4c53", muted:"#5f6169", accent:"#855600", btnBg:"#1b1b1f", btnFg:"#f7f7f8",
@@ -2850,7 +2936,6 @@ const clamp255 = v => Math.max(0, Math.min(255, Math.round(v)));
 const toHex = c => "#" + [c.r, c.g, c.b].map(v => clamp255(v).toString(16).padStart(2, "0")).join("");
 const rgbaStr = (c, a) => "rgba(" + clamp255(c.r) + "," + clamp255(c.g) + "," + clamp255(c.b) + "," +
   (+(a == null ? c.a : a).toFixed(2)) + ")";
-const normalizeHex = s => { const c = parseColor(s); return c ? toHex({r:c.r, g:c.g, b:c.b}) : null; };
 function blend(a, b, t){
   return {r:a.r + (b.r - a.r) * t, g:a.g + (b.g - a.g) * t, b:a.b + (b.b - a.b) * t, a:1};
 }
@@ -2948,14 +3033,21 @@ function themeFromVSCode(data){
   }
   if(!card) card = dk ? blend(bg, WHITE, 0.05)
     : nearWhite ? blend(bg, BLACK, 0.035) : blend(bg, WHITE, 0.7);
-  const raised = dk ? blend(bg, WHITE, 0.08) : blend(bg, BLACK, 0.075);
+  let raised = dk ? blend(bg, WHITE, 0.08) : blend(bg, BLACK, 0.075);
+  // Raised controls must read as their own step: on dark themes take the
+  // inactive tab / hover gray when it is lighter than bg and differs from card.
+  if(dk){
+    const v = pick(["tab.inactiveBackground", "list.hoverBackground", "editorGroupHeader.tabsBackground"], bg);
+    const sum = c => c.r + c.g + c.b;
+    if(v && sum(v) > sum(bg) + 4 && Math.abs(sum(v) - sum(card)) > 4) raised = v;
+  }
   const surfaces = [bg, card, raised];
   const text = ensureContrast(
     pick(["editor.foreground", "foreground", "sideBar.foreground", "input.foreground"], bg) || def("text"),
     surfaces, 4.5, mode);
   const secondary = ensureContrast(blend(text, bg, 0.25), surfaces, 4.5, mode);
-  // Muted text sits on bg/card (not raised chips), so keep it a step lighter.
-  const muted = ensureContrast(blend(text, bg, 0.5), [bg, card], 4.5, mode);
+  // Muted text also sits on raised chips (for example the count on an active category).
+  const muted = ensureContrast(blend(text, bg, 0.5), surfaces, 4.5, mode);
   const accent = pick(["focusBorder", "activityBar.activeBorder", "tab.activeBorderTop",
     "button.background", "textLink.foreground", "editorCursor.foreground"], bg) || def("accent");
   const accentText = ensureContrast(accent, surfaces, 4.5, mode);
@@ -3044,39 +3136,26 @@ function baseInfo(baseId){
         muted:v["--muted"] || B.muted, accent:v["--accent"] || B.accent,
         btnBg:v["--btn-bg"] || B.btnBg, btnFg:v["--btn-fg"] || B.btnFg}};
   }
-  return {mode:"dark", colors:THEME_BASE.dark, vars:{}, line:"rgba(238,240,245,.12)"};
+  return {mode:"dark", colors:THEME_BASE.dark, vars:{}, line:"rgba(237,255,255,.1)"};
 }
-function accentOverrides(mode, colors, accentHex){
-  const raw = parseColor(accentHex);
-  if(!raw) return {};
-  const acc = {r:raw.r, g:raw.g, b:raw.b, a:1};
-  const surf = ["bg", "card", "raised"].map(k => parseColor(colors[k])).filter(Boolean);
-  const text = ensureContrast(acc, surf.length ? surf : [parseColor(THEME_BASE[mode].bg)], 4.5, mode);
-  return {"--accent": toHex(acc), "--accent-text": toHex(text),
-    "--selection-bg": toHex(acc), "--selection-fg": toHex(inkFor(acc)),
-    "--picked-line": rgbaStr(acc, 0.55), "--picked-pick-bg": rgbaStr(acc, 0.18),
-    "--picked-pick-line": rgbaStr(acc, 0.6)};
-}
-function resolveTheme(base, accent){
+function resolveTheme(base){
   if(base !== "dark" && base !== "light" && !findImported(base)) base = "dark";
   const info = baseInfo(base);
-  const acc = typeof accent === "string" && /^#[0-9a-f]{6}$/i.test(accent) ? accent.toLowerCase() : null;
   const vars = base === "dark" || base === "light" ? {} : Object.assign({}, info.vars);
-  if(acc) Object.assign(vars, accentOverrides(info.mode, info.colors, acc));
   const imp = findImported(base);
-  return {base, accent: acc, mode: info.mode, vars,
+  return {base, mode: info.mode, vars,
     name: base === "dark" ? "StarBox Dark" : base === "light" ? "StarBox Light" : (imp ? imp.name : "StarBox Dark")};
 }
 function loadThemeState(){
   try{
     const raw = localStorage.getItem(THEME_KEY);
-    if(raw === "light" || raw === "dark") return resolveTheme(raw, null);
+    if(raw === "light" || raw === "dark") return resolveTheme(raw);
     if(raw && raw.charAt(0) === "{"){
       const s = JSON.parse(raw);
-      if(s && typeof s === "object") return resolveTheme(typeof s.base === "string" ? s.base : "dark", s.accent);
+      if(s && typeof s === "object") return resolveTheme(typeof s.base === "string" ? s.base : "dark");
     }
   }catch(_){}
-  return resolveTheme("dark", null);
+  return resolveTheme("dark");
 }
 let themeState = loadThemeState();
 function applyTheme(){
@@ -3092,12 +3171,12 @@ function applyTheme(){
 }
 function saveThemeState(){
   try{
-    localStorage.setItem(THEME_KEY, JSON.stringify({base:themeState.base, accent:themeState.accent,
+    localStorage.setItem(THEME_KEY, JSON.stringify({base:themeState.base,
       mode:themeState.mode, vars:themeState.vars}));
   }catch(_){}
 }
-function setTheme(base, accent){
-  themeState = resolveTheme(base, accent);
+function setTheme(base){
+  themeState = resolveTheme(base);
   applyTheme();
   saveThemeState();
   if($("themeDialog").classList.contains("on")) syncThemeDialog();
@@ -3115,7 +3194,7 @@ function setThemeMsg(text, isErr){
 function themePreviewColors(id){
   const info = baseInfo(id), c = info.colors;
   return {bg:c.bg, deep:c.deep, card:c.card, raised:c.raised, muted:c.muted,
-    accent:themeState.accent || c.accent, btnBg:c.btnBg, line:info.line};
+    accent:c.accent, btnBg:c.btnBg, line:info.line};
 }
 function themeCardHTML(t){
   const p = themePreviewColors(t.id), on = t.id === themeState.base;
@@ -3137,22 +3216,15 @@ function themeCardHTML(t){
 }
 function themeDialogHTML(){
   return '<div class="triage-card theme-card">' +
-    '<div style="display:flex;align-items:center;gap:8px">' +
+    '<div class="theme-head">' +
       '<h2>Theme</h2><span style="flex:1"></span>' +
       '<button class="btn ghost small" id="themeClose" type="button">Close</button></div>' +
     '<div class="theme-grid" id="themeGrid" role="radiogroup" aria-label="Theme"></div>' +
-    '<h3>Accent</h3>' +
-    '<div class="theme-accent">' +
-      '<input type="color" id="accentInput" aria-label="Custom accent color" title="Custom accent color">' +
-      '<span class="theme-accent-val" id="accentVal"></span>' +
-      '<button class="btn ghost small" id="accentReset" type="button" title="Use the theme\'s own accent">Reset</button>' +
-    '</div>' +
-    '<p class="theme-hint">Applies to every theme. Reset returns to the theme\'s own accent.</p>' +
     '<h3>Import a VS Code Theme</h3>' +
-    '<p class="theme-hint">Choose a VS Code color theme JSON file, or paste its contents below. ' +
-      'You can also paste a theme page link from vscodethemes.com; StarBox fetches that theme ' +
-      'from vscodethemes.com. Imported themes stay in this browser.</p>' +
+    '<p class="theme-hint">Find a theme on vscodethemes.com and paste its page link below, or ' +
+      'choose a VS Code color theme JSON file. Imported themes stay in this browser.</p>' +
     '<div class="theme-import-row">' +
+      '<a class="btn ghost small" id="themeBrowseBtn" href="https://vscodethemes.com" target="_blank" rel="noopener">Browse vscodethemes.com' + ICON_ARROW + '</a>' +
       '<button class="btn ghost small" id="themeFileBtn" type="button">Choose File</button>' +
       '<input type="file" id="themeFile" accept=".json,application/json" hidden>' +
     '</div>' +
@@ -3196,21 +3268,15 @@ function syncThemeDialog(){
   const grid = $("themeGrid");
   if(!grid) return;
   grid.querySelectorAll(".theme-opt").forEach(b => {
-    const id = b.dataset.themeId, on = id === themeState.base;
+    const on = b.dataset.themeId === themeState.base;
     b.classList.toggle("on", on);
     b.setAttribute("aria-checked", on ? "true" : "false");
     b.tabIndex = on ? 0 : -1;
-    const prev = b.querySelector(".theme-prev");
-    if(prev) prev.style.setProperty("--p-accent", themeState.accent || baseInfo(id).colors.accent);
   });
-  const accent = themeState.accent || normalizeHex(baseInfo(themeState.base).colors.accent) || "#f2c230";
-  $("accentInput").value = accent.toLowerCase();
-  $("accentVal").textContent = accent.toUpperCase();
-  $("accentReset").disabled = !themeState.accent;
 }
 function selectBaseTheme(id){
   if(id === themeState.base) return;
-  setTheme(id, themeState.accent);
+  setTheme(id);
 }
 async function readThemeFile(input){
   const f = input.files && input.files[0];
@@ -3266,8 +3332,7 @@ function importThemeData(data, fileName){
     return setThemeMsg("Browser storage is full. Remove a theme and try again.", true);
   importedThemes = next;
   renderThemeGrid();
-  // Apply the imported theme as designed: drop any custom accent override.
-  setTheme(target.id, null);
+  setTheme(target.id);
   $("themeText").value = "";
   setThemeMsg((existing ? "Updated " : "Imported ") + name + ".", false);
   const sel = $("themeGrid").querySelector(".theme-opt.on");
@@ -3284,6 +3349,7 @@ function themeDataFromLink(t){
   put("activityBar.background", t.activityBarBackground);
   put("activityBar.activeBorder", t.activityBarActiveBorder);
   put("tab.activeBackground", t.tabActiveBackground);
+  put("tab.inactiveBackground", t.tabInactiveBackground);
   put("tab.activeBorderTop", t.tabActiveBorderTop);
   put("statusBar.background", t.statusBarBackground);
   // There is no focusBorder in the data; the activity bar badge is its accent.
@@ -3358,7 +3424,7 @@ function removeImportedTheme(id){
     return setThemeMsg("Browser storage is full. Could not remove the theme.", true);
   importedThemes = next;
   renderThemeGrid();
-  if(themeState.base === id) setTheme("dark", themeState.accent);
+  if(themeState.base === id) setTheme("dark");
   else if($("themeDialog").classList.contains("on")) syncThemeDialog();
   setThemeMsg("Removed " + t.name + ".", false);
   const sel = $("themeGrid").querySelector(".theme-opt.on");
@@ -3379,11 +3445,6 @@ function openThemeDialog(){
     if(link){ importThemeLink(link.url); return; }
     importThemeText(text, "");
   };
-  $("accentInput").oninput = e => {
-    const hex = normalizeHex(e.target.value);
-    if(hex) setTheme(themeState.base, hex);
-  };
-  $("accentReset").onclick = () => setTheme(themeState.base, null);
   box.onclick = e => { if(e.target === box) closeThemeDialog(); };
   renderThemeGrid();
   syncThemeDialog();
@@ -3392,6 +3453,8 @@ function openThemeDialog(){
 function closeThemeDialog(){ cancelThemeLink(); closeModal($("themeDialog")); }
 $("themeBtn").onclick = openThemeDialog;
 applyTheme();
+// Rewrite older saved state so a removed custom accent does not come back.
+saveThemeState();
 
 // Native menu bar (desktop) + keyboard shortcuts (everywhere).
 function menuAction(action){
