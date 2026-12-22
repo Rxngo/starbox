@@ -1,13 +1,17 @@
 # ⭐ StarBox
 
-**Your GitHub stars, organized.** StarBox pulls every project you've starred,
-enriches each one (logo, description, stars, language, topics, license,
-health), and sorts them by what they're for: AI & ML, Emulation, Games,
-Dev Tools, Web & Frontend, Mobile, Security, Data & Databases,
-Media & Design, System & OS, Automation, Productivity, Communication,
-Finance & Business, Learning & Lists, Other — plus your own categories.
+**Your GitHub stars, organized.**
 
-Native macOS-style Rust app (split-view sidebar, integrated toolbar).
+[Download](#download) · [Run it](#run-it) · [Features](#what-it-does) · [Rate limits & tokens](#rate-limits--tokens) · [How it works](#how-it-works)
+
+StarBox pulls every project you've starred, enriches each one (logo, description,
+stars, language, topics, license, health), and sorts them by what they're for:
+AI & ML, Emulation, Games, Dev Tools, Web & Frontend, Mobile, Security,
+Data & Databases, Media & Design, System & OS, Automation, Productivity,
+Communication, Finance & Business, Learning & Lists, Other — plus your own
+categories.
+
+Native, macOS-style Rust app with a split-view sidebar and integrated toolbar.
 Local-first: no account, no telemetry, no cloud. Your catalog, notes, tags,
 and statuses live in `~/.starbox/state.json` — a file you own.
 
@@ -21,31 +25,34 @@ and statuses live in `~/.starbox/state.json` — a file you own.
 
 ## Download
 
-Get the latest release from [GitHub Releases](../../releases/latest).
+**[Get the latest release from GitHub Releases](../../releases/latest)**
 
-- **macOS:** universal `.dmg` for Apple Silicon and Intel Macs, plus a zipped `.app`.
-- **Windows (x64):** NSIS `.exe` installer.
-- **Linux (x64):** `.deb` package and portable `.AppImage`.
+- **macOS (Apple Silicon + Intel):** `StarBox_*_universal.dmg` and
+  `StarBox_*_universal.app.zip` — universal `.dmg` plus a zipped `.app`.
+- **Windows (x64):** `StarBox_*_x64-setup.exe` — NSIS installer.
+- **Linux (x64):** `StarBox_*_amd64.deb` and `StarBox_*_amd64.AppImage` —
+  `.deb` package and portable `.AppImage`.
 - **Checksums:** `SHA256SUMS.txt` lists SHA-256 hashes for every file.
 
-The macOS build is ad-hoc signed but not signed with an Apple Developer
-certificate or notarized, so macOS blocks the first launch. Try
-right-clicking `StarBox.app` in Applications and choosing **Open**; on newer
-macOS, use **System Settings → Privacy & Security → Open Anyway**. Or run
-`xattr -dr com.apple.quarantine /Applications/StarBox.app` in Terminal.
+> **macOS first launch:** The build is ad-hoc signed, but not signed with an
+> Apple Developer certificate or notarized, so macOS blocks the first launch.
+> Right-click `StarBox.app` in Applications and choose **Open**. On newer
+> macOS, use **System Settings → Privacy & Security → Open Anyway**. Or run
+> `xattr -dr com.apple.quarantine /Applications/StarBox.app` in Terminal.
 
-The Windows installer and Linux packages are not code signed. On Windows,
-SmartScreen may warn on first launch: choose **More info** → **Run anyway**.
-On Linux, install the `.deb` with `sudo apt install ./StarBox_*_amd64.deb`,
-or make the AppImage executable and run it directly.
+> **Windows and Linux:** The installer and packages are not code signed. On
+> Windows, SmartScreen may warn on first launch: choose **More info** →
+> **Run anyway**. On Linux, install the `.deb` with
+> `sudo apt install ./StarBox_*_amd64.deb`, or make the AppImage executable
+> and run it directly.
 
 Releases are built automatically when a version tag such as `v2.20.0` is
 pushed. The tag must match the version in `Cargo.toml`.
 
 ## Run it
 
-Installing with an AI agent? See [INSTALL.md](INSTALL.md) — it asks
-standalone app vs browser version first.
+> **Installing with an AI agent?** See [INSTALL.md](INSTALL.md) — it asks
+> standalone app vs browser version first.
 
 ```bash
 ./build-desktop.sh   # desktop app (macOS, Linux, or Windows) → desktop/src-tauri/target/release/bundle/
@@ -71,9 +78,16 @@ paste a token in the UI there instead of using `GITHUB_TOKEN` /
 
 ## What it does
 
+### Organize
+
 - **Auto-categorization** with per-card override (with Undo) and custom
   categories. Borderline calls show a "near X" badge; `is:uncertain` finds
   them all.
+- **Saved collections** — pin any search in the sidebar with a live count.
+- **Auto-refresh** — catalogs older than 24h refresh quietly on open.
+
+### Triage & rediscover
+
 - **Triage** (`t`) — keyboard queue: `1`–`4` set Want to Try / Using It /
   Reference / Dead to Me.
 - **Bulk actions** — Select mode, shift-click ranges; category/status/tags,
@@ -82,15 +96,20 @@ paste a token in the UI there instead of using `GITHUB_TOKEN` /
   refresh shows new, gone, archived, went stale.
 - **Worth Another Look** — rediscovery: untouched want-to-try, starred ~a
   year ago, forgotten gems, recently revived.
+- **Changes inbox** — new releases for Want/Using projects, plus
+  starred/archived/stale events, with an unread badge.
+
+### Search & inspect
+
 - **Search operators** — `lang:rust cat:ai topic:llm owner:torvalds
   license:mit status:want tag:self-host health:active stars:>1000
   updated:<90d is:self-hosted is:uncertain has:note no:tag`, plus plain
   words and quoted phrases; `-` negates. `/` search, `?` help sheet.
 - **Detail inspector** — README excerpt, latest release, install commands
   with copy buttons, your notes/tags/status.
-- **Changes inbox** — new releases for Want/Using projects, plus
-  starred/archived/stale events, with an unread badge.
-- **Saved collections** — pin any search in the sidebar with a live count.
+
+### Export & sync
+
 - **Export** — JSON (re-importable, full personal layer) and Markdown
   awesome-list by category.
 - **GitHub write-back** (`user` scope for Sync Lists, `public_repo` for
@@ -99,31 +118,36 @@ paste a token in the UI there instead of using `GITHUB_TOKEN` /
   in exactly their category list); **Unstar** removes stars for real, and
   **Undo** stars them again on GitHub and puts them back in the catalog
   (with your notes and tags).
-- **Auto-refresh** — catalogs older than 24h refresh quietly on open.
+
+### Automation
+
 - **Agent access** — `starbox mcp` serves MCP over stdio
   (`search_stars`, `list_categories`, `get_project`, `catalog_stats`,
-  `recent_changes`); CLI subcommands `search|list|show|categories|stats|
-  changes` read the same state. Claude Code:
+  `recent_changes`); CLI subcommands `search|list|show|categories|stats|changes`
+  read the same state. Claude Code:
   `claude mcp add starbox -- /path/to/starbox mcp`
 
-Personal data is keyed by GitHub's stable repo ID, so notes survive renames.
+*Personal data is keyed by GitHub's stable repo ID, so notes survive renames.*
 
 ## Rate limits & tokens
 
-Tokenless: 60 GitHub API requests/hour per IP — fine for a small catalog or
-a modest list. A full 4,000-star load takes 40 requests, so use a token for
-it (pages are fetched four at a time to avoid GitHub's burst limits). In the
-sidebar, **GitHub Token → Create a token on GitHub** opens
-GitHub with the StarBox name filled in and the right boxes ticked (`user`
-for Sync Lists, `public_repo` for Unstar and Undo; tick nothing for a higher
-limit only). StarBox checks the token when you paste it. A token (pasted, OAuth
-device flow, or `GITHUB_TOKEN`) raises the limit to 5,000/hour. Tokens stay
-on your machine, sent only to `api.github.com`, and the env token is never
-used for writes. ETag caching makes repeat refreshes near-free.
+- **No token:** 60 requests/hour per IP — fine for a small catalog or a
+  modest list.
+- **With token:** 5,000 requests/hour — a full 4,000-star load takes 40
+  requests, so use a token for it.
+
+Pages are fetched four at a time to avoid GitHub's burst limits. In the
+sidebar, **GitHub Token → Create a token on GitHub** opens GitHub with the
+StarBox name filled in and the right boxes ticked (`user` for Sync Lists,
+`public_repo` for Unstar and Undo; tick nothing for a higher limit only).
+StarBox checks the token when you paste it. A token (pasted, OAuth device
+flow, or `GITHUB_TOKEN`) raises the limit to 5,000/hour. Tokens stay on your
+machine, sent only to `api.github.com`, and the env token is never used for
+writes. ETag caching makes repeat refreshes near-free.
 
 ## How it works
 
-```
+```text
 src/main.rs            backend: fetch/enrich, categorization, state, OAuth
 src/lib.rs             exposes serve()/serve_with_ready() for the desktop shell
 static/index.html.tmpl the whole UI, embedded in the binary
@@ -134,9 +158,9 @@ desktop/               Tauri shell around the same server + UI
 Categorization is scored keyword matching in Rust (topics ×3 capped,
 compound topics ×2, name/owner ×2 word-boundary, description ×1; platform
 topics downweighted so purpose beats implementation — see `RULES`).
-Deps are tiny: `tiny_http`, `ureq`, `serde`, `serde_json` (+ Tauri).
+Dependencies are tiny: `tiny_http`, `ureq`, `serde`, `serde_json` (+ Tauri).
 No async runtime, database, or frontend build step. Binds `127.0.0.1`
-only, Host/Origin guarded.
+only, with Host/Origin guards.
 
 ## License
 
