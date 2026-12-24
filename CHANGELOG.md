@@ -1,7 +1,12 @@
 # Changelog
 
 StarYard (now StarBox) was built Dec 19–20, 2026. The commit history starts
-at v2.3 and continues through v2.20; v1.0–v2.2 are summarized below.
+at v2.3 and continues through v2.21; v1.0–v2.2 are summarized below.
+
+## v2.21 — Auto-load next cards
+More cards load in batches as you scroll near the end of the grid; Show More
+stays as a manual fallback. README documents manual release starts and links
+the changelog.
 
 ## v2.20 — Categorization confidence
 Runner-up category stored as `near_category` when the margin is thin;

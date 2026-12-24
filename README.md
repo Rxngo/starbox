@@ -2,7 +2,7 @@
 
 **Your GitHub stars, organized.**
 
-[Download](#download) · [Run it](#run-it) · [Features](#what-it-does) · [Rate limits & tokens](#rate-limits--tokens) · [How it works](#how-it-works)
+[Download](#download) · [Run it](#run-it) · [Features](#what-it-does) · [Changelog](CHANGELOG.md) · [Rate limits & tokens](#rate-limits--tokens) · [How it works](#how-it-works)
 
 StarBox pulls every project you've starred, enriches each one (logo, description,
 stars, language, topics, license, health), and sorts them by what they're for:
@@ -46,9 +46,10 @@ and statuses live in `~/.starbox/state.json` — a file you own.
 > `sudo apt install ./StarBox_*_amd64.deb`, or make the AppImage executable
 > and run it directly.
 
-Releases are built automatically when a version tag such as `v2.20.0` is
-pushed. The tag must match the version in `Cargo.toml`,
-`desktop/src-tauri/Cargo.toml`, and `desktop/src-tauri/tauri.conf.json`.
+Releases are built only when you start the **Release** workflow manually
+against a version tag such as `v2.21.0`. The tag must match the version in
+`Cargo.toml`, `desktop/src-tauri/Cargo.toml`, and
+`desktop/src-tauri/tauri.conf.json`.
 
 ## Run it
 
@@ -110,6 +111,8 @@ token in the UI there instead of using `GITHUB_TOKEN` /
   words and quoted phrases; `-` negates. `/` search, `?` help sheet.
 - **Detail inspector** — README excerpt, latest release, install commands
   with copy buttons, your notes/tags/status.
+- **Large catalogs** — more cards load automatically as you scroll near the
+  end of the grid; Show More stays as a manual fallback.
 
 ### Export & sync
 

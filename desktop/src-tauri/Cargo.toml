@@ -1,6 +1,6 @@
 [package]
 name = "starbox-desktop"
-version = "2.20.0"
+version = "2.21.0"
 edition = "2021"
 description = "StarBox desktop app — your GitHub stars, organized"
 license = "MIT"

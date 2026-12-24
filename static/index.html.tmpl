@@ -1598,7 +1598,27 @@ function renderStats(shownCount){
       " · " + repos.filter(r => persOf(r).status).length + " triaged"
     : (source ? "<b>0</b> projects · " + esc(source) : "No catalog loaded yet");
 }
-// Show More adds only the next batch to the existing grid.
+// Show More adds only the next batch to the existing grid. Scrolling near
+// the end loads the next batch too, with the button kept as a fallback.
+let autoMoreQueued = false;
+function nearScrollEnd(){
+  const sc = $("scroll");
+  if(!sc) return false;
+  const style = getComputedStyle(sc);
+  const owns = (style.overflowY === "auto" || style.overflowY === "scroll") &&
+    sc.scrollHeight > sc.clientHeight + 1;
+  if(owns) return sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 480;
+  const doc = document.scrollingElement || document.documentElement;
+  return window.scrollY + window.innerHeight >= doc.scrollHeight - 480;
+}
+function queueAutoMore(){
+  if(autoMoreQueued || !$("showMore")) return;
+  autoMoreQueued = true;
+  requestAnimationFrame(() => {
+    autoMoreQueued = false;
+    if($("showMore") && nearScrollEnd()) showMore();
+  });
+}
 function showMore(){
   const cap = window._renderCap || DEFAULT_RENDER_CAP;
   const grid = $("results").querySelector(".grid");
@@ -1612,6 +1632,8 @@ function showMore(){
     if(sm) sm.textContent = "Show More (" + (shownRepos.length - next) + " remaining)";
   } else if(sm) sm.remove();
 }
+$("scroll").addEventListener("scroll", queueAutoMore, {passive: true});
+window.addEventListener("scroll", queueAutoMore, {passive: true});
 // Replace one card in place; keeps focus if it was inside the card.
 function updateCardDom(r){
   const grid = $("results") && $("results").querySelector(".grid");
@@ -1901,6 +1923,7 @@ function render(){
   if(sm) sm.onclick = showMore;
   wireLoadError();
   restoreFocus();
+  queueAutoMore();
 }
 
 function personalBlock(r){

@@ -25,7 +25,7 @@ src/lib.rs             exposes serve(port)/serve_with_ready() for the desktop sh
                        (includes main.rs verbatim — keep doc comments `//`, not `//!`)
 static/index.html.tmpl the entire UI (HTML/CSS/vanilla JS), embedded via include_str!
 desktop/               Tauri shell: native window around the same server + UI
-.github/workflows/     tag-triggered release builds (macOS, Windows, Linux)
+.github/workflows/     manually started release builds (macOS, Windows, Linux)
 build-desktop.sh       desktop build (.app/.dmg, .deb/.AppImage, NSIS .exe); generates the icon
 build-macos.sh         standalone binary (native or universal via lipo)
 ```
