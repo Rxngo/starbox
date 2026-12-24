@@ -5,11 +5,11 @@ at v2.3 and continues through v2.21; v1.0–v2.2 are summarized below.
 
 ## v2.21 — Auto-load and toolbar polish
 More cards load in batches as you scroll near the end of the grid; Show More
-stays as a manual fallback. Sync Lists, Markdown, Export, and Import move
-into an Actions dropdown beside the search bar, and the ? button now matches
-the Actions button's 40px height. Grid/List moves next to the Sort dropdown,
-triage adds a Close button at the top right, and README documents manual
-release starts and links the changelog.
+stays as a manual fallback. The Worth Another Look section is removed. Sync
+Lists, Markdown, Export, and Import move into an Actions dropdown beside the
+search bar, and the ? button now matches the Actions button's 40px height.
+Grid/List moves next to the Sort dropdown, triage adds a Close button at the
+top right, and README documents manual release starts and links the changelog.
 
 ## v2.20 — Categorization confidence
 Runner-up category stored as `near_category` when the margin is thin;
