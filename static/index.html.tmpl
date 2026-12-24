@@ -261,6 +261,8 @@
   .triage-card{background:var(--card);border:1px solid var(--line);border-radius:16px;
     width:min(640px,100%);max-height:92dvh;overflow-y:auto;padding:24px}
   .triage-card h2{font-size:26px;line-height:32px;font-weight:500;margin:0 0 4px}
+  .triage-head{display:flex;align-items:center;gap:8px;min-width:0}
+  .triage-head h2{margin:0}
   .triage .progress{height:4px;background:var(--raised);border-radius:2px;margin:16px 0}
   .triage .progress i{display:block;height:100%;background:var(--accent);border-radius:2px;
     transform-origin:left;transition:transform 200ms var(--ease)}
@@ -456,7 +458,7 @@
      .content shrink to the window so .scroll gets a bounded height and scrolls. */
   .content{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--bg)}
   .topbar{height:auto;min-height:64px;padding:12px var(--content-pad);display:flex;align-items:center;gap:8px;
-    flex-wrap:wrap;border-bottom:1px solid var(--line);position:static;
+    flex-wrap:wrap;border-bottom:1px solid var(--line);position:relative;z-index:30;
     background:var(--chrome);backdrop-filter:blur(20px);
     -webkit-backdrop-filter:blur(20px)}
   .titleblock{min-width:0}
@@ -464,10 +466,21 @@
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .titleblock .stats{margin:0;font-size:12px;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .topbar #search{width:220px;flex:none}
-  .tb-sep{width:1px;height:24px;background:var(--line);margin:0;flex:none}
-  /* Secondary file actions wrap as one group, right-aligned on their own row,
-     so a single button never drops onto a line alone. */
-  .tb-actions{display:flex;align-items:center;gap:8px;flex:none;margin-left:auto}
+  .tb-search{display:flex;align-items:center;gap:8px;flex:none;min-width:0}
+  .tb-menu{position:relative;flex:none}
+  .tb-menu > .btn .ico{transition:transform 140ms var(--ease)}
+  .tb-menu > .btn[aria-expanded="true"] .ico{transform:rotate(180deg)}
+  .tb-menu-list{position:absolute;top:calc(100% + 6px);right:0;z-index:35;min-width:176px;
+    padding:6px;background:var(--card);border:1px solid var(--line);border-radius:12px;
+    box-shadow:var(--shadow-inbox);display:flex;flex-direction:column;gap:2px}
+  .tb-menu-list[hidden]{display:none}
+  .tb-menu-list button{display:flex;align-items:center;width:100%;height:32px;padding:0 10px;
+    background:none;border:0;border-radius:8px;color:var(--secondary);font-size:14px;
+    text-align:left;cursor:pointer;white-space:nowrap;
+    transition:background 140ms var(--ease),color 140ms var(--ease)}
+  .tb-menu-list button:hover{background:var(--hover);color:var(--text)}
+  .tb-menu-list button:focus-visible{outline-offset:-2px}
+  .tb-menu-list button:disabled{opacity:.45;cursor:default;pointer-events:none}
   .filterbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px var(--content-pad);
     border-bottom:1px solid var(--line);
     background:var(--chrome);backdrop-filter:blur(20px);
@@ -529,9 +542,9 @@
     .titleblock{flex:1 1 100%}
     .titleblock .stats{white-space:normal}
     .topbar{flex-wrap:wrap}
-    .topbar #search{flex:1 1 100%}
-    .tb-sep{display:none}
-    .tb-actions{flex:1 1 100%;flex-wrap:wrap;margin-left:0}
+    .topbar .spacer{display:none}
+    .topbar .tb-search{flex:1 1 180px;min-width:0}
+    .topbar #search{flex:1 1 auto;width:auto;min-width:0}
     .topbar .btn.small{flex:1 1 auto}
     .filterbar select{flex:1 1 140px}
     .filterbar .btn{flex:1}
@@ -540,7 +553,7 @@
   }
 
   /* ===== v2.8: help sheet, load error, bulk-bar wrap, toast offset ===== */
-  #helpBtn{width:32px;flex:none;padding:0;font-weight:500;justify-content:center}
+  #helpBtn{width:40px;flex:none;padding:0;font-weight:500;justify-content:center}
   #helpBtn .ico{margin-left:0;width:16px;height:16px}
   #themeBtn{width:40px;flex:none;padding:0;justify-content:center}
   #themeBtn .ico{margin-left:0;width:16px;height:16px}
@@ -742,19 +755,19 @@
         <div class="stats" id="stats" aria-live="polite"></div>
       </div>
       <div class="spacer"></div>
-      <label class="sr" for="search">Search projects</label><input type="search" id="search" placeholder="Search" autocomplete="off" spellcheck="false" title="Search projects ( / ) — operators like lang: cat: topic: -topic: stars:&gt;1000; press ? for the full list">
-      <button class="btn ghost small" id="helpBtn" aria-label="Search operators and keyboard shortcuts" title="Search operators and shortcuts (?)"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.2a2.6 2.6 0 1 1 3.7 2.3c-.8.4-1.2 1-1.2 1.8"/><path d="M12 16.6h.01"/></svg></button>
-      <div class="viewtoggle" role="group" aria-label="View">
-        <button id="viewGrid" class="on" aria-pressed="true">Grid</button>
-        <button id="viewList" aria-pressed="false">List</button>
+      <div class="tb-search">
+        <label class="sr" for="search">Search projects</label><input type="search" id="search" placeholder="Search" autocomplete="off" spellcheck="false" title="Search projects ( / ) — operators like lang: cat: topic: -topic: stars:&gt;1000; press ? for the full list">
+        <div class="tb-menu" id="fileMenu">
+          <button class="btn ghost" id="fileMenuBtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="fileMenuList" title="Sync, export, and import actions">Actions<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+          <div class="tb-menu-list" id="fileMenuList" role="menu" aria-labelledby="fileMenuBtn" hidden>
+            <button type="button" role="menuitem" id="listsBtn" title="Mirror categories into native GitHub Lists (needs token with user scope)">Sync Lists</button>
+            <button type="button" role="menuitem" id="mdBtn" title="Download as a Markdown awesome-list">Markdown</button>
+            <button type="button" role="menuitem" id="exportBtn" title="Download this catalog as JSON">Export</button>
+            <button type="button" role="menuitem" id="importBtn" title="Load a previously exported catalog">Import</button>
+          </div>
+        </div>
       </div>
-      <div class="tb-sep" aria-hidden="true"></div>
-      <div class="tb-actions">
-        <button class="btn ghost small" id="listsBtn" title="Mirror categories into native GitHub Lists (needs token with user scope)">Sync Lists</button>
-        <button class="btn ghost small" id="mdBtn" title="Download as a Markdown awesome-list">Markdown</button>
-        <button class="btn ghost small" id="exportBtn" title="Download this catalog as JSON">Export</button>
-        <button class="btn ghost small" id="importBtn" title="Load a previously exported catalog">Import</button>
-      </div>
+      <button class="btn ghost" id="helpBtn" aria-label="Search operators and keyboard shortcuts" title="Search operators and shortcuts (?)"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.2a2.6 2.6 0 1 1 3.7 2.3c-.8.4-1.2 1-1.2 1.8"/><path d="M12 16.6h.01"/></svg></button>
       <input type="file" id="importFile" accept=".json" hidden>
     </header>
 
@@ -780,6 +793,10 @@
         <option value="updated">Sort: Recently Updated</option>
         <option value="name">Sort: Name A–Z</option>
       </select>
+      <div class="viewtoggle" role="group" aria-label="View">
+        <button id="viewGrid" class="on" aria-pressed="true">Grid</button>
+        <button id="viewList" aria-pressed="false">List</button>
+      </div>
       <div class="spacer"></div>
       <button class="btn ghost" id="changesBtn" title="Release feed and catalog changes">Changes<span class="badge-count" id="changesBadge" hidden></span></button>
       <button class="btn ghost" id="triageBtn" title="Process un-annotated projects one by one (t)">Triage</button>
@@ -2170,9 +2187,57 @@ $("sort").addEventListener("input", () => { resetRenderCap(); render(); });
     resetRenderCap(); activeCollection = null; render();
   }));
 $("overlay").onclick = closeDrawer;
+// Toolbar Actions menu: sync, export, and import live in one dropdown beside search.
+let fileMenuOpen = false;
+function setFileMenu(open, focusEdge){
+  const btn = $("fileMenuBtn"), list = $("fileMenuList");
+  if(!btn || !list) return;
+  fileMenuOpen = open;
+  list.hidden = !open;
+  btn.setAttribute("aria-expanded", String(open));
+  if(open && focusEdge){
+    const items = [...list.querySelectorAll('[role="menuitem"]:not(:disabled)')];
+    const item = focusEdge === "last" ? items[items.length - 1] : items[0];
+    if(item) item.focus();
+  }
+}
+$("fileMenuBtn").addEventListener("click", e => {
+  e.stopPropagation();
+  setFileMenu(!fileMenuOpen);
+});
+$("fileMenuBtn").addEventListener("keydown", e => {
+  if(e.key === "ArrowDown" || e.key === "ArrowUp"){
+    e.preventDefault();
+    setFileMenu(true, e.key === "ArrowUp" ? "last" : "first");
+  }
+});
+$("fileMenuList").addEventListener("click", e => {
+  if(!e.target.closest('[role="menuitem"]')) return;
+  const wasOpen = fileMenuOpen;
+  setFileMenu(false);
+  if(wasOpen) $("fileMenuBtn").focus({preventScroll: true});
+});
+$("fileMenuList").addEventListener("keydown", e => {
+  if(e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
+  e.preventDefault();
+  const items = [...$("fileMenuList").querySelectorAll('[role="menuitem"]:not(:disabled)')];
+  if(!items.length) return;
+  const i = items.indexOf(document.activeElement);
+  const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 :
+    e.key === "ArrowDown" ? (i + 1 + items.length) % items.length :
+    (i - 1 + items.length) % items.length;
+  items[next].focus();
+});
+document.addEventListener("click", e => {
+  if(fileMenuOpen && !e.target.closest("#fileMenu")) setFileMenu(false);
+});
+$("fileMenu").addEventListener("focusout", e => {
+  if(fileMenuOpen && !e.currentTarget.contains(e.relatedTarget)) setFileMenu(false);
+});
 document.addEventListener("keydown", e => {
   if(e.key !== "Escape") return;
-  if($("themeDialog").classList.contains("on")) closeThemeDialog();
+  if(fileMenuOpen){ setFileMenu(false); $("fileMenuBtn").focus(); }
+  else if($("themeDialog").classList.contains("on")) closeThemeDialog();
   else if($("help").classList.contains("on")) closeHelp();
   else if($("triage").classList.contains("on")) return; // triage handler owns it
   else if($("inbox").classList.contains("on")) closeInbox();
@@ -2942,20 +3007,25 @@ function renderTriage(){
   const box = $("triage");
   const total = triageQueue.length;
   if(triageIdx >= total){
-    box.innerHTML = '<div class="triage-card" tabindex="-1"><h2>Queue clear</h2>' +
+    box.innerHTML = '<div class="triage-card" tabindex="-1">' +
+      '<div class="triage-head"><h2>Queue clear</h2><span style="flex:1"></span>' +
+      '<button class="btn ghost small" id="triageCloseTop" type="button">Close</button></div>' +
       '<p class="desc-full">You triaged ' + triageDoneCount() + " of " + total +
       " projects" + (triageDoneCount() < total
         ? "; " + (total - triageDoneCount()) + " skipped — they'll be back next triage."
         : ".") + "</p>" +
       '<div class="actions"><button class="btn" id="triageClose">Done</button></div></div>';
     $("triageClose").onclick = closeTriage;
+    $("triageCloseTop").onclick = closeTriage;
     refocusTriageCard();
     return;
   }
   const r = triageQueue[triageIdx], health = healthOf(r);
   box.innerHTML = '<div class="triage-card" tabindex="-1">' +
-    '<div class="sub mono">' +
+    '<div class="triage-head"><div class="sub mono">' +
       (triageIdx + 1) + " of " + total + " un-triaged · " + esc(catOf(r)) + "</div>" +
+      '<span style="flex:1"></span>' +
+      '<button class="btn ghost small" id="triageCloseTop" type="button">Close</button></div>' +
     '<div class="progress"><i style="transform:scaleX(' + (triageIdx / total) + ')"></i></div>' +
     "<h2>" + esc(r.name) + "</h2>" +
     '<div class="sub">' + esc(r.full_name) + " · " + ICON_STAR + " " + fmt(r.stars) +
@@ -2978,6 +3048,7 @@ function renderTriage(){
     b.onclick = () => triageSet(b.dataset.triageStatus));
   $("triageSkip").onclick = () => { triageIdx++; renderTriage(); };
   $("triageExit").onclick = closeTriage;
+  $("triageCloseTop").onclick = closeTriage;
   $("triageOpen").onclick = () => { closeTriage(); openDrawer(r.full_name); };
   refocusTriageCard();
 }
@@ -3636,6 +3707,7 @@ saveThemeState();
 // Native menu bar (desktop) + keyboard shortcuts (everywhere).
 function menuAction(action){
   if(action !== "search" && (drawerRepo || activeModal)) return;
+  if(fileMenuOpen) setFileMenu(false);
   switch(action){
     case "search": $("search").focus(); $("search").select(); break;
     case "triage": openTriage(); break;
