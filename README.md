@@ -90,7 +90,7 @@ token in the UI there instead of using `GITHUB_TOKEN` /
 - **Saved collections** — pin any search in the sidebar with a live count.
 - **Auto-refresh** — catalogs older than 24h refresh quietly on open.
 
-### Triage & rediscover
+### Triage & changes
 
 - **Triage** (`t`) — keyboard queue: `1`–`4` set Want to Try / Using It /
   Reference / Dead to Me.
@@ -98,8 +98,6 @@ token in the UI there instead of using `GITHUB_TOKEN` /
   compare 2–4 side by side, export, unstar.
 - **Health + refresh diff** — Active / Quiet / Stale / Archived badges;
   refresh shows new, gone, archived, went stale.
-- **Worth Another Look** — rediscovery: untouched want-to-try, starred ~a
-  year ago, forgotten gems, recently revived.
 - **Changes inbox** — new releases for Want/Using projects, plus
   starred/archived/stale events, with an unread badge.
 

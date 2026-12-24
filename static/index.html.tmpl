@@ -273,19 +273,6 @@
   .triage .sub.mono{font-family:var(--mono)}
   .triage .topics{margin-top:12px}
   .star{color:var(--accent-text)}
-  .rediscover{margin-bottom:16px}
-  .rediscover h3{font-size:12px;font-weight:500;
-    color:var(--muted);margin:0 0 8px;line-height:16px}
-  .rediscover .strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:16px}
-  .rediscover .mini{background:var(--card);border:1px solid var(--line);border-radius:14px;
-    padding:20px;cursor:pointer;text-align:left;color:var(--text);width:100%;
-    transition:background 140ms var(--ease),border-color 140ms var(--ease)}
-  .rediscover .mini:hover{background:var(--hover)}
-  .rediscover .why{color:var(--muted);font-size:12px;font-family:var(--mono);margin-bottom:4px;line-height:16px}
-  .rediscover .mini .name{font-weight:500;font-size:16px;line-height:20px}
-  .rediscover .mini .cat-name{color:var(--muted);font-weight:400}
-  .rediscover .mini .desc2{color:var(--secondary);font-size:14px;line-height:1.5;display:-webkit-box;
-    -webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-top:4px}
   .showmore{display:block;margin:24px auto 0}
   .badge-count[hidden]{display:none}
   .badge-count{background:none;color:var(--accent-text);
@@ -802,7 +789,6 @@
 
     <main class="scroll" id="scroll" tabindex="0">
       <div id="diffbar"></div>
-      <div id="rediscover"></div>
       <div id="results" aria-busy="false"></div>
       <footer>Category wrong on a card? Change it with the dropdown and your fix is remembered.</footer>
     </main>
@@ -1474,69 +1460,6 @@ function setView(v){
   resetRenderCap();
   render();
 }
-let rediscoverHtml = null;
-function renderRediscover(){
-  const box = $("rediscover");
-  const unfiltered = !activeCat && !$("search").value.trim() &&
-    !$("langFilter").value && !$("healthFilter").value && !$("statusFilter").value;
-  if(!unfiltered || repos.length < 8){
-    if(rediscoverHtml !== ""){ box.innerHTML = ""; rediscoverHtml = ""; }
-    return;
-  }
-  // One pass keeps the best few candidates per rule, then picks in rule order.
-  // Four candidates per rule cover the at most three earlier picks.
-  const now = Date.now(), buckets = [[], [], [], []];
-  const LIMIT = 4;
-  const keep = (i, r) => {
-    const b = buckets[i];
-    const dup = b.findIndex(x => x.full_name === r.full_name);
-    if(dup >= 0){
-      if(b[dup].stars >= r.stars) return;
-      b.splice(dup, 1);
-    }
-    if(b.length === LIMIT && r.stars <= b[LIMIT - 1].stars) return;
-    let pos = b.length;
-    while(pos > 0 && b[pos - 1].stars < r.stars) pos--;
-    b.splice(pos, 0, r);
-    if(b.length > LIMIT) b.pop();
-  };
-  for(const r of repos){
-    const pers = persOf(r);
-    const unviewed = !pers.lastViewedAt;
-    if(pers.status === "want" && unviewed) keep(0, r);
-    const starredTs = r.starred_at ? Date.parse(r.starred_at) : NaN;
-    if(r.starred_at && Math.abs(now - starredTs - 365*864e5) < 45*864e5) keep(1, r);
-    if(!pers.status && unviewed && healthOf(r) === "active") keep(2, r);
-    if(r.pushed_at && now - Date.parse(r.pushed_at) < 30*864e5 &&
-       Number.isFinite(starredTs) && now - starredTs > 365*864e5) keep(3, r);
-  }
-  const picks = [], used = new Set();
-  const whys = ["Want to Try, untouched", "Starred about a year ago",
-    "Forgotten Gem", "Recently revived"];
-  for(let i = 0; i < whys.length; i++){
-    const r = buckets[i].find(x => !used.has(x.full_name));
-    if(r){ used.add(r.full_name); picks.push([whys[i], r]); }
-  }
-  if(!picks.length){
-    if(rediscoverHtml !== ""){ box.innerHTML = ""; rediscoverHtml = ""; }
-    return;
-  }
-  const html = '<div class="rediscover"><h3>Worth Another Look</h3><div class="strip">' +
-    picks.map(([why, r]) =>
-      '<button class="mini" data-open="' + esc(r.full_name) +
-      '" data-focus-key="rediscover:' + esc(r.full_name) + '">' +
-      '<div class="why">' + esc(why) + '</div><div class="name">' + esc(r.name) +
-      ' <span class="cat-name">· ' + esc(catOf(r)) + "</span></div>" +
-      '<div class="desc2">' + esc(r.description || "") + "</div></button>").join("") +
-    "</div></div>";
-  if(html === rediscoverHtml) return;
-  rediscoverHtml = html;
-  box.innerHTML = html;
-  box.querySelectorAll("[data-open]").forEach(b => b.onclick = e => {
-    if(selecting) togglePick(b.dataset.open, e.shiftKey);
-    else openDrawer(b.dataset.open);
-  });
-}
 function migrateKeysSoon(){ setTimeout(migrateKeys, 0); }
 function appendSearch(term){
   activeCollection = null;
@@ -1695,7 +1618,6 @@ function refreshCards(list, kind){
   renderCollections();
   renderBulkbar();
   if(kind.includes("status")) renderStats(shownRepos.length);
-  renderRediscover();
 }
 function syncCardPick(c){
   const on = selected.has(c.dataset.repo);
@@ -1845,8 +1767,6 @@ function render(){
     renderBulkbar();
   }
   renderStats(shown.length);
-
-  renderRediscover();
   const errorBanner = loadError
     ? '<div class="loaderror" role="alert"><span><b>Couldn\'t load projects.</b> ' +
       esc(loadError) + '</span>' +

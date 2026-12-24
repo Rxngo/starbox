@@ -5,7 +5,7 @@ Guidance for AI agents (and humans) working in this repo.
 ## What this is
 
 StarBox: a local-first catalog of a user's GitHub starred projects,
-auto-categorized by purpose, with triage/bulk/health/rediscovery tooling.
+auto-categorized by purpose, with triage/bulk/health tooling.
 Rust backend + single-file embedded UI + optional Tauri desktop shell.
 No account, no telemetry, no cloud. State lives in `~/.starbox/state.json`.
 
