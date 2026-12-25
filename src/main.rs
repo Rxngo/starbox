@@ -106,6 +106,387 @@ fn parse_state_object(text: &str) -> Option<Value> {
     }
 }
 
+// The only state keys that persist. Restore-point snapshots use the same
+// allowlist, so tokens, compare-and-swap bases and unknown fields never enter
+// a backup file.
+const STATE_KNOWN_KEYS: &[&str] = &[
+    "repos", "source", "overrides", "personal", "customCats", "inbox",
+    "collections", "username", "list", "lastLoad", "sourceKind", "schema_version",
+];
+
+const BACKUPS_DIR: &str = "backups";
+const MAX_BACKUPS: usize = 14;
+const MAX_BACKUP_BYTES: u64 = 64 * 1024 * 1024;
+
+fn validate_state_fields(obj: &serde_json::Map<String, Value>) -> Result<(), String> {
+    if let Some(r) = obj.get("repos") {
+        if !r.is_array() { return Err("State repos must be an array.".into()); }
+    }
+    for k in ["overrides", "personal", "inbox"] {
+        if let Some(v) = obj.get(k) {
+            if !v.is_object() { return Err(format!("State {k} must be an object.")); }
+        }
+    }
+    for k in ["customCats", "collections"] {
+        if let Some(v) = obj.get(k) {
+            if !v.is_array() { return Err(format!("State {k} must be an array.")); }
+        }
+    }
+    Ok(())
+}
+
+fn sanitize_state(prev: &Value) -> Option<Value> {
+    let obj = prev.as_object()?;
+    let mut out = serde_json::Map::new();
+    for k in STATE_KNOWN_KEYS {
+        if let Some(v) = obj.get(*k) {
+            out.insert((*k).to_string(), v.clone());
+        }
+    }
+    Some(Value::Object(out))
+}
+
+fn good_state_value(prev: &Value) -> Option<Value> {
+    let obj = prev.as_object()?;
+    validate_state_fields(obj).ok()?;
+    let out = sanitize_state(prev)?;
+    if out.as_object()?.is_empty() { return None; }
+    Some(out)
+}
+
+// A state file worth protecting with a snapshot: an object with sane field
+// types and at least one known state key.
+fn parse_good_state(text: &str) -> Option<Value> {
+    let parsed = parse_state_object(text)?;
+    good_state_value(&parsed)?;
+    Some(parsed)
+}
+
+fn parse_backup_state(text: &str) -> Option<Value> {
+    let parsed = parse_good_state(text)?;
+    sanitize_state(&parsed)
+}
+
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+// Convert Unix days to a proleptic Gregorian (year, month, day).
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+fn utc_parts(ms: u64) -> (i64, u32, u32, u32, u32, u32, u32) {
+    let secs = (ms / 1000) as i64;
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400) as u32;
+    let (y, m, d) = civil_from_days(days);
+    (y, m, d, rem / 3600, (rem % 3600) / 60, rem % 60, (ms % 1000) as u32)
+}
+
+fn daily_backup_name(ms: u64) -> String {
+    let (y, m, d, ..) = utc_parts(ms);
+    format!("state-{y:04}-{m:02}-{d:02}.json")
+}
+
+fn pre_restore_backup_name(ms: u64) -> String {
+    let (y, m, d, h, mi, s, milli) = utc_parts(ms);
+    format!("state-{y:04}-{m:02}-{d:02}T{h:02}-{mi:02}-{s:02}-{milli:03}Z.json")
+}
+
+fn digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn days_in_month(y: i64, m: u32) -> u32 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 29 } else { 28 },
+        _ => 0,
+    }
+}
+
+fn valid_date_text(s: &str) -> bool {
+    if s.len() != 10 || !s.is_ascii() { return false; }
+    let b = s.as_bytes();
+    if b[4] != b'-' || b[7] != b'-' { return false; }
+    if !digits(&s[0..4]) || !digits(&s[5..7]) || !digits(&s[8..10]) { return false; }
+    let y: i64 = s[0..4].parse().unwrap_or(0);
+    let m: u32 = s[5..7].parse().unwrap_or(0);
+    let d: u32 = s[8..10].parse().unwrap_or(0);
+    (1..=12).contains(&m) && d >= 1 && d <= days_in_month(y, m)
+}
+
+fn valid_backup_name(name: &str) -> bool {
+    let Some(mid) = name.strip_prefix("state-").and_then(|s| s.strip_suffix(".json")) else {
+        return false;
+    };
+    if mid.len() == 10 { return valid_date_text(mid); }
+    if mid.len() != 24 || !mid.is_ascii() { return false; }
+    let b = mid.as_bytes();
+    if b[10] != b'T' || b[13] != b'-' || b[16] != b'-' || b[19] != b'-' || b[23] != b'Z' {
+        return false;
+    }
+    if !valid_date_text(&mid[0..10]) { return false; }
+    for (a, z) in [(11, 13), (14, 16), (17, 19), (20, 23)] {
+        if !digits(&mid[a..z]) { return false; }
+    }
+    let h: u32 = mid[11..13].parse().unwrap_or(99);
+    let mi: u32 = mid[14..16].parse().unwrap_or(99);
+    let sec: u32 = mid[17..19].parse().unwrap_or(99);
+    let milli: u32 = mid[20..23].parse().unwrap_or(999);
+    h <= 23 && mi <= 59 && sec <= 59 && milli <= 999
+}
+
+fn backup_label(name: &str) -> String {
+    let Some(mid) = name.strip_prefix("state-").and_then(|s| s.strip_suffix(".json")) else {
+        return name.to_string();
+    };
+    if mid.len() == 10 { return mid.to_string(); }
+    if mid.len() == 24 && mid.is_ascii() {
+        return format!("{} {}:{} UTC", &mid[0..10], &mid[11..13], &mid[14..16]);
+    }
+    name.to_string()
+}
+
+fn human_size(bytes: u64) -> String {
+    if bytes < 1024 { format!("{bytes} B") }
+    else if bytes < 1024 * 1024 { format!("{:.1} KB", bytes as f64 / 1024.0) }
+    else { format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0)) }
+}
+
+fn ensure_backups_dir(dir: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let bdir = dir.join(BACKUPS_DIR);
+    std::fs::create_dir_all(&bdir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&bdir, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(bdir)
+}
+
+struct BackupFile { name: String, size: u64 }
+
+fn backup_files(bdir: &std::path::Path) -> Vec<BackupFile> {
+    let Ok(rd) = std::fs::read_dir(bdir) else { return Vec::new(); };
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else { continue; };
+        if !ft.is_file() { continue; } // snapshots are regular files, not symlinks
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !valid_backup_name(&name) { continue; }
+        let Ok(meta) = entry.metadata() else { continue; };
+        out.push(BackupFile { name, size: meta.len() });
+    }
+    // Names include UTC date/time, so descending name order is newest first.
+    out.sort_by(|a, b| b.name.cmp(&a.name));
+    out
+}
+
+fn prune_backups_in(bdir: &std::path::Path, max_files: usize, max_bytes: u64) {
+    let mut kept = 0usize;
+    let mut bytes = 0u64;
+    for f in backup_files(bdir) {
+        let fits = kept < max_files && bytes.saturating_add(f.size) <= max_bytes;
+        if fits {
+            kept += 1;
+            bytes += f.size;
+        } else {
+            let _ = std::fs::remove_file(bdir.join(&f.name));
+        }
+    }
+}
+
+fn prune_backups(bdir: &std::path::Path) {
+    prune_backups_in(bdir, MAX_BACKUPS, MAX_BACKUP_BYTES);
+}
+
+fn write_snapshot_text(bdir: &std::path::Path, name: &str, text: &str, max_bytes: u64)
+    -> std::io::Result<()>
+{
+    if text.len() as u64 > max_bytes {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
+            "state is larger than the 64 MB restore-point limit"));
+    }
+    write_file_atomic(bdir, name, text)?;
+    prune_backups(bdir);
+    Ok(())
+}
+
+fn write_snapshot_file(bdir: &std::path::Path, name: &str, snap: &Value)
+    -> std::io::Result<()>
+{
+    write_snapshot_text(bdir, name, &snap.to_string(), MAX_BACKUP_BYTES)
+}
+
+fn snapshot_daily_if_needed(dir: &std::path::Path, prev: &Value, now_ms: u64)
+    -> std::io::Result<Option<String>>
+{
+    let bdir = ensure_backups_dir(dir)?;
+    let name = daily_backup_name(now_ms);
+    // One daily copy per UTC day: any earlier snapshot from today (including a
+    // pre-restore copy) means today's daily slot was already taken, even if
+    // pruning has since evicted the daily file itself.
+    let day_base = name.strip_suffix(".json").unwrap_or(&name);
+    let pre_prefix = format!("{day_base}T");
+    if backup_files(&bdir).iter().any(|f| f.name == name || f.name.starts_with(&pre_prefix)) {
+        return Ok(None);
+    }
+    let snap = good_state_value(prev).ok_or_else(|| std::io::Error::new(
+        std::io::ErrorKind::InvalidData, "state is not a valid StarBox state"))?;
+    write_snapshot_file(&bdir, &name, &snap)?;
+    if !bdir.join(&name).is_file() { return Ok(None); } // evicted (clock moved back)
+    Ok(Some(name))
+}
+
+fn write_pre_restore_snapshot(dir: &std::path::Path, prev: &Value, now_ms: u64)
+    -> std::io::Result<String>
+{
+    let bdir = ensure_backups_dir(dir)?;
+    let snap = good_state_value(prev).ok_or_else(|| std::io::Error::new(
+        std::io::ErrorKind::InvalidData, "state is not a valid StarBox state"))?;
+    let mut ms = now_ms;
+    let name = loop {
+        let candidate = pre_restore_backup_name(ms);
+        if !bdir.join(&candidate).exists() { break candidate; }
+        ms = ms.saturating_add(1);
+    };
+    write_snapshot_file(&bdir, &name, &snap)?;
+    if !bdir.join(&name).is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::Other,
+            "the restore-point budget could not keep the new copy"));
+    }
+    Ok(name)
+}
+
+struct BackupInfo { name: String, created_at: u64, size: u64, projects: usize }
+
+fn list_backup_infos(dir: &std::path::Path) -> Vec<BackupInfo> {
+    let bdir = dir.join(BACKUPS_DIR);
+    let mut out = Vec::new();
+    for f in backup_files(&bdir) {
+        if f.size > MAX_BACKUP_BYTES { continue; }
+        let path = bdir.join(&f.name);
+        let Ok(meta) = std::fs::metadata(&path) else { continue; };
+        let Ok(text) = std::fs::read_to_string(&path) else { continue; };
+        let Some(state) = parse_backup_state(&text) else { continue; };
+        let projects = state.get("repos").and_then(|v| v.as_array())
+            .map(|a| a.len()).unwrap_or(0);
+        let created_at = meta.modified().ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64).unwrap_or(0);
+        out.push(BackupInfo { name: f.name, created_at, size: f.size, projects });
+    }
+    out
+}
+
+fn backup_json(info: &BackupInfo) -> Value {
+    json!({"name": info.name, "created_at": info.created_at,
+        "size": info.size, "projects": info.projects})
+}
+
+fn list_backups_in(dir: &std::path::Path) -> Value {
+    json!({"backups": list_backup_infos(dir).iter().map(backup_json).collect::<Vec<_>>()})
+}
+
+fn list_backups() -> Value {
+    list_backups_in(&data_dir())
+}
+
+fn restore_backup_in(dir: &std::path::Path, name: &str) -> Result<Value, (u16, String)> {
+    if !valid_backup_name(name) {
+        return Err((400, "Invalid restore point name.".into()));
+    }
+    let bdir = dir.join(BACKUPS_DIR);
+    let path = bdir.join(name);
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err((404, "Restore point not found.".into()));
+        }
+        Err(e) => return Err((500, format!("Could not read restore point: {e}"))),
+    };
+    if !meta.file_type().is_file() {
+        return Err((400, "Restore point is not a regular file.".into()));
+    }
+    if meta.len() > MAX_BACKUP_BYTES {
+        return Err((400, "Restore point is too large.".into()));
+    }
+    let text = std::fs::read_to_string(&path)
+        .map_err(|_| (400, "Restore point is not valid StarBox state.".to_string()))?;
+    let restored = parse_backup_state(&text)
+        .ok_or_else(|| (400, "Restore point is not valid StarBox state.".to_string()))?;
+    let now_ms = epoch_ms();
+    let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let state_file = dir.join("state.json");
+    let existing = match std::fs::read_to_string(&state_file) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        // Invalid UTF-8 counts as corrupt: restore still replaces it, and the
+        // existing .bak is kept instead of being overwritten with garbage.
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => None,
+        Err(e) => return Err((500, format!("Could not read saved state: {e}"))),
+    };
+    // Version numbers still bump above any readable primary, but only a
+    // shape-valid state is copied into snapshots or promoted to .bak.
+    let existing_parsed = existing.as_deref().and_then(parse_state_object);
+    let existing_version = existing_parsed.as_ref().and_then(state_version).unwrap_or(0);
+    let existing_valid = existing.as_deref().and_then(parse_good_state);
+    let backup_text = std::fs::read_to_string(dir.join("state.json.bak")).ok();
+    let backup_valid = backup_text.as_deref().and_then(parse_good_state);
+    let backup_version = backup_valid.as_ref().and_then(state_version).unwrap_or(0);
+    // Save the current good state first. If the primary is corrupt or missing,
+    // the last good .bak is the best current state there is.
+    let current_good = existing_valid.as_ref().or(backup_valid.as_ref());
+    if let Some(prev) = current_good {
+        // A restore is a state write too: if it is the first write of the UTC
+        // day, take the daily snapshot before the extra pre-restore copy.
+        if let Err(e) = snapshot_daily_if_needed(dir, prev, now_ms) {
+            eprintln!("Warning: could not save daily restore point: {e}");
+        }
+    }
+    let pre_restore = match current_good {
+        Some(prev) => Some(write_pre_restore_snapshot(dir, prev, now_ms)
+            .map_err(|e| (500, format!("Could not save the current state before restoring: {e}")))?),
+        None => None,
+    };
+    let new_updated = now_ms.max(existing_version.saturating_add(1))
+        .max(backup_version.saturating_add(1));
+    let mut restored = restored;
+    if let Some(obj) = restored.as_object_mut() {
+        obj.insert("updated_at".into(), json!(new_updated));
+        obj.entry("schema_version").or_insert(json!(1));
+    }
+    // Keep .bak: the valid previous primary becomes .bak like a normal save.
+    // A corrupt, malformed or missing primary never overwrites the last good .bak.
+    let bak_to_write = if existing_valid.is_some() { existing.as_deref() } else { None };
+    commit_state_in(dir, &restored.to_string(), bak_to_write, new_updated)?;
+    let projects = restored.get("repos").and_then(|v| v.as_array())
+        .map(|a| a.len()).unwrap_or(0);
+    Ok(json!({"ok": true, "restored": name, "updated_at": new_updated,
+        "projects": projects, "pre_restore": pre_restore}))
+}
+
+fn restore_backup(body: &str) -> Result<Value, (u16, String)> {
+    let parsed: Value = serde_json::from_str(body)
+        .map_err(|_| (400, "Send JSON like {\"name\": \"state-YYYY-MM-DD.json\"}".to_string()))?;
+    let name = parsed.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    restore_backup_in(&data_dir(), name)
+}
+
 // Stored version numbers are millisecond timestamps. The write guard and the
 // HTTP GET both treat a missing, non-integer or JS-unsafe value as version 0
 // so the browser and the server always agree on the version on disk.
@@ -151,6 +532,37 @@ fn write_file_atomic(dir: &std::path::Path, name: &str, text: &str) -> std::io::
 
 fn write_state_atomic(dir: &std::path::Path, text: &str) -> std::io::Result<()> {
     write_file_atomic(dir, "state.json", text)
+}
+
+// Shared state commit: private data dir, optional previous-good .bak, atomic
+// primary write, and version-cache priming. Both normal saves and restores go
+// through this path so they cannot drift.
+fn commit_state_in(dir: &std::path::Path, text: &str, bak_text: Option<&str>,
+    new_updated: u64) -> Result<(), (u16, String)>
+{
+    std::fs::create_dir_all(dir)
+        .map_err(|e| (500, format!("Could not create {}: {e}", dir.display())))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    // Keep the previous good copy as .bak, 0600 and written atomically so a
+    // crash cannot destroy the only backup.
+    if let Some(prev) = bak_text {
+        let _ = write_file_atomic(dir, "state.json.bak", prev);
+    }
+    write_state_atomic(dir, text)
+        .map_err(|e| (500, format!("Could not save state: {e}")))?;
+    let state_file = dir.join("state.json");
+    let written_stamp = std::fs::File::open(&state_file).ok()
+        .and_then(|f| f.metadata().ok())
+        .map(|m| StateStamp::of(&m));
+    match written_stamp {
+        Some(stamp) => cache_state_version(&state_file, stamp, new_updated),
+        None => clear_state_version_cache(),
+    }
+    Ok(())
 }
 
 fn backup_state_in(dir: &std::path::Path) -> Option<Value> {
@@ -375,23 +787,8 @@ fn write_state_in(body: &str, dir: &std::path::Path) -> Result<Value, (u16, Stri
         // overwrite it. The server assigns the stored version itself.
         let base = obj.remove("base_updated_at");
         // Shape validation: only known keys with sane types persist.
-        const KNOWN: &[&str] = &["repos", "source", "overrides", "personal",
-            "customCats", "inbox", "collections", "username", "list",
-            "lastLoad", "sourceKind", "schema_version"];
-        obj.retain(|k, _| KNOWN.contains(&k.as_str()));
-        if let Some(r) = obj.get("repos") {
-            if !r.is_array() { return Err((400, "State repos must be an array.".into())); }
-        }
-        for k in ["overrides", "personal", "inbox"] {
-            if let Some(v) = obj.get(k) {
-                if !v.is_object() { return Err((400, format!("State {k} must be an object."))); }
-            }
-        }
-        for k in ["customCats", "collections"] {
-            if let Some(v) = obj.get(k) {
-                if !v.is_array() { return Err((400, format!("State {k} must be an array."))); }
-            }
-        }
+        obj.retain(|k, _| STATE_KNOWN_KEYS.contains(&k.as_str()));
+        validate_state_fields(obj).map_err(|e| (400, e))?;
         obj.entry("schema_version").or_insert(json!(1));
         base
     };
@@ -403,9 +800,7 @@ fn write_state_in(body: &str, dir: &std::path::Path) -> Result<Value, (u16, Stri
     // counts as 0, the same value the HTTP GET reports. A corrupt or
     // unreadable primary is never overwritten here: the sender is told to
     // reload, and the GET path quarantines it and recovers the backup.
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64).unwrap_or(0);
+    let now_ms = epoch_ms();
     let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let state_file = dir.join("state.json");
     let existing = match std::fs::read_to_string(&state_file) {
@@ -415,12 +810,13 @@ fn write_state_in(body: &str, dir: &std::path::Path) -> Result<Value, (u16, Stri
             "Saved state could not be read; reload to adopt it.".into())),
         Err(e) => return Err((500, format!("Could not read saved state: {e}"))),
     };
-    let new_updated = match existing.as_deref().map(parse_state_object) {
+    let prev_state = existing.as_deref().map(parse_state_object);
+    let new_updated = match prev_state.as_ref() {
         None => now_ms, // no saved state yet: the first write is accepted
         Some(None) => return Err((409,
             "Saved state could not be read; reload to adopt it.".into())),
         Some(Some(prev)) => {
-            let stored = state_version(&prev).unwrap_or(0);
+            let stored = state_version(prev).unwrap_or(0);
             if incoming_base.as_ref().and_then(|v| v.as_u64()) != Some(stored) {
                 return Err((409,
                     "Saved state changed since this copy was loaded; reload to adopt it.".into()));
@@ -428,33 +824,17 @@ fn write_state_in(body: &str, dir: &std::path::Path) -> Result<Value, (u16, Stri
             now_ms.max(stored.saturating_add(1))
         }
     };
+    // First write of each UTC day snapshots the previous good state. A backup
+    // failure must not block saving the catalog itself.
+    if let Some(Some(prev)) = prev_state.as_ref() {
+        if let Err(e) = snapshot_daily_if_needed(dir, prev, now_ms) {
+            eprintln!("Warning: could not save daily restore point: {e}");
+        }
+    }
     if let Some(obj) = parsed.as_object_mut() {
         obj.insert("updated_at".into(), json!(new_updated));
     }
-    std::fs::create_dir_all(dir)
-        .map_err(|e| (500, format!("Could not create {}: {e}", dir.display())))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-    }
-    // Keep the previous good copy as .bak, 0600 and written atomically so a
-    // crash cannot destroy the only backup. A corrupt primary never reaches
-    // this point, so the last good backup is never overwritten.
-    if let Some(prev) = existing.as_deref() {
-        let _ = write_file_atomic(dir, "state.json.bak", prev);
-    }
-    write_state_atomic(dir, &parsed.to_string())
-        .map_err(|e| (500, format!("Could not save state: {e}")))?;
-    // The server assigned this version, so prime the cache instead of making
-    // the next warm tab scan the file again.
-    let written_stamp = std::fs::File::open(&state_file).ok()
-        .and_then(|f| f.metadata().ok())
-        .map(|m| StateStamp::of(&m));
-    match written_stamp {
-        Some(stamp) => cache_state_version(&state_file, stamp, new_updated),
-        None => clear_state_version_cache(),
-    }
+    commit_state_in(dir, &parsed.to_string(), existing.as_deref(), new_updated)?;
     Ok(json!({"ok": true, "path": state_file.display().to_string(), "updated_at": new_updated}))
 }
 
@@ -589,7 +969,7 @@ fn token_check(token: Option<&str>) -> Result<Value, (u16, String)> {
     Ok(json!({"ok": true, "login": login, "can_lists": can_lists, "can_unstar": can_unstar}))
 }
 
-const USAGE: &str = "StarBox — your GitHub stars, organized.\n\nUSAGE:\n  starbox [--port 7878]        serve the UI (open the launch link it prints)\n  starbox search <query>       search your catalog (operators supported)\n  starbox list [--category X] [--status want] [--limit N]\n  starbox show <owner/repo>    project details + your notes\n  starbox categories|stats|changes\n  starbox mcp                  MCP server over stdio for coding agents\n\nENV:\n  PORT           port to listen on (default 7878)\n  STARBOX_DATA_DIR  where state.json lives (default ~/.starbox)\n  STARBOX_GITHUB_CLIENT_ID  OAuth app client id for Connect GitHub\n  GITHUB_TOKEN   optional token for higher GitHub API rate limits\n                 (or paste one in the UI — it stays in your browser)";
+const USAGE: &str = "StarBox — your GitHub stars, organized.\n\nUSAGE:\n  starbox [--port 7878]        serve the UI (open the launch link it prints)\n  starbox search <query>       search your catalog (operators supported)\n  starbox list [--category X] [--status want] [--limit N]\n  starbox show <owner/repo>    project details + your notes\n  starbox categories|stats|changes\n  starbox backups              list restore points\n  starbox restore <name|latest>  restore a saved copy\n  starbox mcp                  MCP server over stdio for coding agents\n\nENV:\n  PORT           port to listen on (default 7878)\n  STARBOX_DATA_DIR  where state.json lives (default ~/.starbox)\n  STARBOX_GITHUB_CLIENT_ID  OAuth app client id for Connect GitHub\n  GITHUB_TOKEN   optional token for higher GitHub API rate limits\n                 (or paste one in the UI — it stays in your browser)";
 
 #[derive(Debug, PartialEq)]
 enum Command {
@@ -599,6 +979,8 @@ enum Command {
     Categories,
     Stats,
     Changes,
+    Backups,
+    Restore { name: String },
     Mcp,
 }
 
@@ -674,6 +1056,17 @@ fn parse_command(args: &[String]) -> Result<Command, String> {
             [] => Err("show needs an owner/repo".into()),
             _ => Err("show takes exactly one owner/repo".into()),
         },
+        "backups" => {
+            if let Some(extra) = rest.first() {
+                return Err(format!("backups takes no arguments (got {extra})"));
+            }
+            Ok(Command::Backups)
+        }
+        "restore" => match rest {
+            [name] if !name.starts_with('-') => Ok(Command::Restore { name: name.clone() }),
+            [] => Err("restore needs a restore point name or latest".into()),
+            _ => Err("restore takes exactly one restore point name or latest".into()),
+        },
         "categories" | "stats" | "changes" | "mcp" => {
             if let Some(extra) = rest.first() {
                 return Err(format!("{cmd} takes no arguments (got {extra})"));
@@ -699,7 +1092,7 @@ fn parse_main_args(args: &[String], env_port: Option<&str>) -> Result<MainAction
     let Some(first) = args.first() else {
         return Ok(MainAction::Serve { port: env_serve_port()? });
     };
-    if ["search", "list", "show", "stats", "categories", "changes", "mcp"]
+    if ["search", "list", "show", "stats", "categories", "changes", "backups", "restore", "mcp"]
         .contains(&first.as_str())
     {
         return parse_command(args).map(MainAction::Run);
@@ -996,6 +1389,11 @@ fn handle(mut req: tiny_http::Request, cache: Cache, port: u16, api_token: Arc<s
         (Method::Get, "/api/health") => Ok(json_response(json!({"ok": true, "app": "starbox"}))),
         (Method::Get, "/api/state") => Ok(json_response(read_state())),
         (Method::Get, "/api/state/version") => Ok(json_response(read_state_version())),
+        (Method::Get, "/api/backups") => Ok(json_response(list_backups())),
+        (Method::Post, "/api/backups/restore") => {
+            read_json_body(&mut req, 16_000, "That restore request is too large.")
+                .and_then(|body| restore_backup(&body)).map(json_response)
+        }
         (Method::Get, "/api/oauth/status") => Ok(json_response(
             json!({"configured": oauth_client_id().is_some()}))),
         (Method::Get, "/api/token-check") => token_check(token.as_deref()).map(json_response),
@@ -1043,7 +1441,7 @@ fn handle(mut req: tiny_http::Request, cache: Cache, port: u16, api_token: Arc<s
         }
         (_, "/") | (_, "/index.html") | (_, "/api/health") | (_, "/api/starred")
         | (_, "/api/detail") | (_, "/api/enrich") | (_, "/api/releases") | (_, "/api/unstar") | (_, "/api/restar") | (_, "/api/lists-sync") | (_, "/api/export") | (_, "/api/state") | (_, "/api/state/version")
-        | (_, "/api/oauth/status") | (_, "/api/oauth/start") | (_, "/api/oauth/poll") | (_, "/api/token-check") | (_, "/api/theme-link") | (_, "/logo.svg") => {
+        | (_, "/api/oauth/status") | (_, "/api/oauth/start") | (_, "/api/oauth/poll") | (_, "/api/token-check") | (_, "/api/theme-link") | (_, "/api/backups") | (_, "/api/backups/restore") | (_, "/logo.svg") => {
             Err((405, "Method not allowed.".into()))
         }
         _ => Err((404, "Not found".into())),
@@ -3487,6 +3885,42 @@ unsafe fn libc_signal_pipe() {
 }
 
 fn cli(cmd: &Command) -> i32 {
+    if matches!(cmd, Command::Backups) {
+        let infos = list_backup_infos(&data_dir());
+        if infos.is_empty() {
+            println!("No restore points yet.");
+            return 0;
+        }
+        for b in infos {
+            println!("{}  {}  {}  {} project{}", terminal_safe(&b.name),
+                backup_label(&b.name), human_size(b.size), b.projects,
+                if b.projects == 1 { "" } else { "s" });
+        }
+        return 0;
+    }
+    if let Command::Restore { name } = cmd {
+        let target = if name == "latest" {
+            match list_backup_infos(&data_dir()).into_iter().next() {
+                Some(b) => b.name,
+                None => { eprintln!("No restore points yet."); return 1; }
+            }
+        } else { name.clone() };
+        return match restore_backup_in(&data_dir(), &target) {
+            Ok(out) => {
+                let projects = out["projects"].as_u64().unwrap_or(0);
+                println!("Restored {} ({} project{}).", terminal_safe(&target), projects,
+                    if projects == 1 { "" } else { "s" });
+                if let Some(pre) = out["pre_restore"].as_str() {
+                    println!("Saved the previous state as {}.", terminal_safe(pre));
+                }
+                0
+            }
+            Err((_, msg)) => {
+                eprintln!("Could not restore {}: {}", terminal_safe(&target), msg);
+                1
+            }
+        };
+    }
     let state = load_state();
     let repos = state_repos(&state);
     if repos.is_empty() && *cmd != Command::Mcp {
@@ -3565,6 +3999,7 @@ fn cli(cmd: &Command) -> i32 {
             0
         }
         Command::Mcp => mcp_serve(),
+        Command::Backups | Command::Restore { .. } => unreachable!(),
     }
 }
 
@@ -4474,5 +4909,368 @@ mod tests {
         assert!(stopped["releases"].as_array().unwrap().is_empty());
         let timed_out = releases_reply(vec![], 0, 0, false, Some((504, "deadline".into())));
         assert_eq!(timed_out["stopped"]["fatal"], false);
+    }
+
+    #[test]
+    fn restore_point_names_and_utc_clock() {
+        assert_eq!(utc_parts(0), (1970, 1, 1, 0, 0, 0, 0));
+        assert_eq!(utc_parts(1709210096789), (2024, 2, 29, 12, 34, 56, 789));
+        assert_eq!(daily_backup_name(1709210096789), "state-2024-02-29.json");
+        assert_eq!(pre_restore_backup_name(1709210096789), "state-2024-02-29T12-34-56-789Z.json");
+        assert_eq!(backup_label("state-2024-02-29.json"), "2024-02-29");
+        assert_eq!(backup_label("state-2024-02-29T12-34-56-789Z.json"), "2024-02-29 12:34 UTC");
+        for good in ["state-2024-02-29.json", "state-2024-02-29T12-34-56-789Z.json"] {
+            assert!(valid_backup_name(good), "{good}");
+        }
+        for bad in ["state.json", "state.json.bak", "../state.json", "state-2024-02-30.json",
+            "state-2023-02-29.json", "state-2024-13-01.json", "state-2024-2-9.json",
+            "state-2024-02-29T24-00-00-000Z.json", "state-2024-02-29T12-60-00-000Z.json",
+            "state-2024-02-29T12-00-00-000.json", "state-2024-02-29.json.tmp", "notes.txt"] {
+            assert!(!valid_backup_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn restore_point_daily_snapshot_uses_previous_good_state_once_per_day() {
+        let dir = temp_dir("restore-daily");
+        let prev = json!({
+            "repos": [{"id": 1, "full_name": "old/repo"}],
+            "source": "old", "personal": {"old/repo": {"note": "keep"}},
+            "token": "ghp_secret", "unknown_field": true, "updated_at": 5000
+        });
+        std::fs::write(dir.join("state.json"), prev.to_string()).unwrap();
+        let before = epoch_ms();
+        write_state_in(r#"{"repos":[],"base_updated_at":5000,"source":"new"}"#, &dir).unwrap();
+        let after = epoch_ms();
+        let bdir = dir.join("backups");
+        let snap_path = [daily_backup_name(before), daily_backup_name(after)].into_iter()
+            .map(|n| bdir.join(n)).find(|p| p.is_file())
+            .expect("daily snapshot missing");
+        let snap: Value = serde_json::from_str(&std::fs::read_to_string(&snap_path).unwrap()).unwrap();
+        assert_eq!(snap["source"], "old");
+        assert_eq!(snap["repos"][0]["full_name"], "old/repo");
+        assert_eq!(snap["personal"]["old/repo"]["note"], "keep");
+        assert!(snap.get("token").is_none());
+        assert!(snap.get("unknown_field").is_none());
+        assert!(snap.get("base_updated_at").is_none());
+        assert!(snap.get("updated_at").is_none());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&snap_path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(std::fs::metadata(&bdir).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        // A second write on the same UTC day leaves the daily snapshot alone.
+        let v2 = read_state_version_in(&dir);
+        write_state_in(&format!(r#"{{"repos":[],"base_updated_at":{v2},"source":"third"}}"#), &dir).unwrap();
+        let again: Value = serde_json::from_str(&std::fs::read_to_string(&snap_path).unwrap()).unwrap();
+        assert_eq!(again["source"], "old");
+        let day_ms = (after / 86_400_000) * 86_400_000;
+        assert_ne!(daily_backup_name(day_ms.saturating_sub(1)), daily_backup_name(day_ms));
+        // A new UTC day takes a fresh snapshot; the same day does not.
+        let dir2 = temp_dir("restore-days");
+        let prev2 = json!({"repos": [], "source": "daycheck"});
+        let day1 = 1_700_000_000_000u64;
+        let d1 = snapshot_daily_if_needed(&dir2, &prev2, day1).unwrap().unwrap();
+        assert_eq!(d1, daily_backup_name(day1));
+        assert!(snapshot_daily_if_needed(&dir2, &prev2, day1 + 3_600_000).unwrap().is_none());
+        let d2 = snapshot_daily_if_needed(&dir2, &prev2, day1 + 86_400_000).unwrap().unwrap();
+        assert_ne!(d1, d2);
+        assert!(dir2.join("backups").join(&d1).is_file());
+        assert!(dir2.join("backups").join(&d2).is_file());
+        // If pruning evicts today's daily file after a pre-restore copy from
+        // today was taken, the same UTC day must not get a second daily copy.
+        let pre_same_day = pre_restore_backup_name(day1 + 7_200_000);
+        std::fs::write(dir2.join("backups").join(&pre_same_day),
+            r#"{"repos":[],"source":"pre"}"#).unwrap();
+        std::fs::remove_file(dir2.join("backups").join(&d1)).unwrap();
+        assert!(snapshot_daily_if_needed(&dir2, &prev2, day1 + 7_200_000).unwrap().is_none());
+        assert!(!dir2.join("backups").join(&d1).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn restore_point_restore_bumps_version_keeps_bak_and_saves_pre_restore() {
+        let dir = temp_dir("restore-normal");
+        let bdir = dir.join("backups");
+        std::fs::create_dir_all(&bdir).unwrap();
+        let snap_name = "state-2020-01-02.json";
+        std::fs::write(bdir.join(snap_name), json!({
+            "repos": [{"id": 1, "full_name": "old/repo"}],
+            "source": "snapshot", "token": "ghp_leak", "junk": 1
+        }).to_string()).unwrap();
+        let current = json!({"repos": [{"id": 2, "full_name": "new/repo"}],
+            "source": "current", "updated_at": 9000});
+        std::fs::write(dir.join("state.json"), current.to_string()).unwrap();
+        std::fs::write(dir.join("state.json.bak"), json!({"repos": [],
+            "source": "older", "updated_at": 8000}).to_string()).unwrap();
+        let out = restore_backup_in(&dir, snap_name).unwrap();
+        assert_eq!(out["ok"], true);
+        assert_eq!(out["restored"], snap_name);
+        assert_eq!(out["projects"], 1);
+        let pre = out["pre_restore"].as_str().unwrap().to_string();
+        assert!(valid_backup_name(&pre), "{pre}");
+        assert!(bdir.join(&pre).is_file());
+        let back = read_state_in(&dir);
+        assert_eq!(back["source"], "snapshot");
+        assert_eq!(back["repos"][0]["full_name"], "old/repo");
+        let restored_ver = back["updated_at"].as_u64().unwrap();
+        assert!(restored_ver > 9000);
+        assert_eq!(read_state_version_in(&dir), restored_ver);
+        assert!(back.get("token").is_none());
+        assert!(back.get("junk").is_none());
+        assert!(back.get("base_updated_at").is_none());
+        let bak = std::fs::read_to_string(dir.join("state.json.bak")).unwrap();
+        assert!(bak.contains("\"current\""));
+        let pre_val: Value = serde_json::from_str(&std::fs::read_to_string(bdir.join(&pre)).unwrap()).unwrap();
+        assert_eq!(pre_val["source"], "current");
+        assert_eq!(pre_val["repos"][0]["full_name"], "new/repo");
+        // The first write that day was this restore, so a daily copy of the
+        // same previous good state exists in addition to the pre-restore copy.
+        let daily: Vec<String> = backup_files(&bdir).into_iter().map(|f| f.name)
+            .filter(|n| !n.contains('T') && n != snap_name).collect();
+        assert_eq!(daily.len(), 1, "{daily:?}");
+        let daily_val: Value = serde_json::from_str(
+            &std::fs::read_to_string(bdir.join(&daily[0])).unwrap()).unwrap();
+        assert_eq!(daily_val["source"], "current");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(dir.join("state.json")).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(std::fs::metadata(bdir.join(&pre)).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        // A stored version far in the future still moves forward, and every
+        // restore saves its own pre-restore copy (even within the same ms).
+        std::fs::write(dir.join("state.json"), json!({
+            "repos": [], "source": "future", "updated_at": 4102444800000u64
+        }).to_string()).unwrap();
+        let out2 = restore_backup_in(&dir, snap_name).unwrap();
+        assert_eq!(out2["updated_at"], 4102444800001u64);
+        let pre2 = out2["pre_restore"].as_str().unwrap().to_string();
+        assert_ne!(pre, pre2);
+        assert!(bdir.join(&pre2).is_file());
+        let pre2_val: Value = serde_json::from_str(&std::fs::read_to_string(bdir.join(&pre2)).unwrap()).unwrap();
+        assert_eq!(pre2_val["source"], "future");
+        let listing = list_backups_in(&dir);
+        let items = listing["backups"].as_array().unwrap();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0]["name"].as_str(), Some(pre2.as_str()));
+        assert_eq!(items[0]["projects"], 0);
+        assert!(items.iter().all(|i| i["created_at"].as_u64().unwrap() > 0));
+        assert!(items.iter().all(|i| i["size"].as_u64().unwrap() > 0));
+        assert!(items.iter().any(|i| i["name"] == snap_name && i["projects"] == 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_point_works_with_corrupt_or_missing_primary() {
+        let dir = temp_dir("restore-corrupt");
+        let bdir = dir.join("backups");
+        std::fs::create_dir_all(&bdir).unwrap();
+        let snap_name = "state-2020-02-03.json";
+        std::fs::write(bdir.join(snap_name), json!({
+            "repos": [{"id": 1, "full_name": "snap/repo"}], "source": "snap"
+        }).to_string()).unwrap();
+        std::fs::write(dir.join("state.json"), "{broken json").unwrap();
+        let bak_text = json!({
+            "repos": [{"id": 2, "full_name": "bak/repo"}], "source": "bak",
+            "updated_at": 7000, "token": "ghp_bak"
+        }).to_string();
+        std::fs::write(dir.join("state.json.bak"), &bak_text).unwrap();
+        let out = restore_backup_in(&dir, snap_name).unwrap();
+        assert_eq!(out["ok"], true);
+        let pre = out["pre_restore"].as_str().unwrap().to_string();
+        assert!(bdir.join(&pre).is_file());
+        let pre_val: Value = serde_json::from_str(&std::fs::read_to_string(bdir.join(&pre)).unwrap()).unwrap();
+        assert_eq!(pre_val["source"], "bak");
+        assert!(pre_val.get("token").is_none());
+        let back = read_state_in(&dir);
+        assert_eq!(back["source"], "snap");
+        assert!(back["updated_at"].as_u64().unwrap() > 7000);
+        // The corrupt primary never overwrote the last good .bak.
+        assert_eq!(std::fs::read_to_string(dir.join("state.json.bak")).unwrap(), bak_text);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Missing primary and no backup: restore still works, with no pre-restore copy.
+        let dir2 = temp_dir("restore-missing");
+        let bdir2 = dir2.join("backups");
+        std::fs::create_dir_all(&bdir2).unwrap();
+        std::fs::write(bdir2.join("state-2021-04-05.json"), json!({
+            "repos": [{"id": 3, "full_name": "fresh/repo"}], "source": "fresh"
+        }).to_string()).unwrap();
+        let out2 = restore_backup_in(&dir2, "state-2021-04-05.json").unwrap();
+        assert_eq!(out2["projects"], 1);
+        assert!(out2["pre_restore"].is_null());
+        let back2 = read_state_in(&dir2);
+        assert_eq!(back2["source"], "fresh");
+        assert!(back2["updated_at"].as_u64().unwrap() > 0);
+        // Invalid UTF-8 primary is also replaced, keeping a valid .bak.
+        std::fs::write(dir2.join("state.json"), [0xff, 0xfe, 0x00]).unwrap();
+        let good_bak = json!({"repos": [], "source": "binary-bak", "updated_at": 1234}).to_string();
+        std::fs::write(dir2.join("state.json.bak"), &good_bak).unwrap();
+        let out3 = restore_backup_in(&dir2, "state-2021-04-05.json").unwrap();
+        assert!(out3["pre_restore"].is_string());
+        assert_eq!(std::fs::read_to_string(dir2.join("state.json.bak")).unwrap(), good_bak);
+        assert_eq!(read_state_in(&dir2)["source"], "fresh");
+        let _ = std::fs::remove_dir_all(&dir2);
+
+        // A JSON primary with invalid field types is not a good state: fall
+        // back to .bak, bump past its version, and never overwrite .bak.
+        let dir3 = temp_dir("restore-shape");
+        let bdir3 = dir3.join("backups");
+        std::fs::create_dir_all(&bdir3).unwrap();
+        let snap3 = "state-2022-05-06.json";
+        std::fs::write(bdir3.join(snap3), json!({
+            "repos": [{"id": 5, "full_name": "shape/snap"}], "source": "snap3"
+        }).to_string()).unwrap();
+        std::fs::write(dir3.join("state.json"), json!({
+            "repos": "bad", "source": "garbage", "updated_at": 4102444800000u64,
+            "token": "leak"
+        }).to_string()).unwrap();
+        let good_bak3 = json!({
+            "repos": [{"id": 6, "full_name": "shape/bak-one"},
+                {"id": 7, "full_name": "shape/bak-two"}],
+            "source": "good-bak", "updated_at": 8000, "token": "ghp_bak"
+        }).to_string();
+        std::fs::write(dir3.join("state.json.bak"), &good_bak3).unwrap();
+        let out4 = restore_backup_in(&dir3, snap3).unwrap();
+        assert_eq!(out4["updated_at"], 4102444800001u64);
+        let pre4 = out4["pre_restore"].as_str().unwrap().to_string();
+        let pre4_val: Value = serde_json::from_str(
+            &std::fs::read_to_string(bdir3.join(&pre4)).unwrap()).unwrap();
+        assert_eq!(pre4_val["source"], "good-bak");
+        assert_eq!(pre4_val["repos"].as_array().unwrap().len(), 2);
+        assert!(pre4_val.get("token").is_none());
+        assert_eq!(std::fs::read_to_string(dir3.join("state.json.bak")).unwrap(), good_bak3);
+        let back4 = read_state_in(&dir3);
+        assert_eq!(back4["source"], "snap3");
+        assert_eq!(back4["updated_at"], 4102444800001u64);
+        // Every listed snapshot is valid; the malformed primary never became one.
+        let listing4 = list_backups_in(&dir3);
+        let items4 = listing4["backups"].as_array().unwrap();
+        assert_eq!(items4.len(), 3, "{items4:?}");
+        assert!(items4.iter().any(|i|
+            i["name"].as_str() == Some(pre4.as_str()) && i["projects"] == 2));
+        assert!(items4.iter().any(|i| i["projects"] == 1));
+        let _ = std::fs::remove_dir_all(&dir3);
+    }
+
+    #[test]
+    fn restore_point_rejects_bad_names_and_files() {
+        let dir = temp_dir("restore-bad");
+        let bdir = dir.join("backups");
+        std::fs::create_dir_all(&bdir).unwrap();
+        for (name, text) in [
+            ("state-2024-01-02.json", "not json"),
+            ("state-2024-01-03.json", r#"{"repos":"nope"}"#),
+            ("state-2024-01-04.json", r#"{"personal":[]}"#),
+            ("state-2024-01-05.json", r#"{"token":"x","evil":1}"#),
+            ("state-2024-01-06.json", "[1,2,3]"),
+            ("state-2024-01-07.json", "{}"),
+        ] {
+            std::fs::write(bdir.join(name), text).unwrap();
+            let err = restore_backup_in(&dir, name).unwrap_err();
+            assert_eq!(err.0, 400, "{name}: {}", err.1);
+        }
+        for bad in ["", "state.json", "state.json.bak", "../state.json",
+            "../state-2024-01-01.json", "state-2026-1-1.json", "state-2026-13-01.json",
+            "state-2026-02-30.json", "state-2026-01-01T25-00-00-000Z.json",
+            "state-2026-01-01.json/../x", "/etc/passwd", "state-2026-01-01.json.tmp-1"] {
+            let err = restore_backup_in(&dir, bad).unwrap_err();
+            assert_eq!(err.0, 400, "{bad:?}");
+        }
+        assert_eq!(restore_backup_in(&dir, "state-2023-03-04.json").unwrap_err().0, 404);
+        #[cfg(unix)]
+        {
+            let target = dir.join("target.json");
+            std::fs::write(&target, r#"{"repos":[],"source":"ok"}"#).unwrap();
+            std::os::unix::fs::symlink(&target, bdir.join("state-2024-02-02.json")).unwrap();
+            let err = restore_backup_in(&dir, "state-2024-02-02.json").unwrap_err();
+            assert_eq!(err.0, 400);
+            let listing = list_backups_in(&dir);
+            assert!(listing["backups"].as_array().unwrap().is_empty());
+        }
+        assert!(restore_backup("not json").is_err());
+        assert!(!dir.join("state.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_point_listing_and_pruning() {
+        assert_eq!(MAX_BACKUPS, 14);
+        assert_eq!(MAX_BACKUP_BYTES, 64 * 1024 * 1024);
+        let dir = temp_dir("restore-prune");
+        let bdir = dir.join("backups");
+        std::fs::create_dir_all(&bdir).unwrap();
+        for day in 1..=16u32 {
+            let name = format!("state-2024-01-{day:02}.json");
+            let repos: Vec<Value> = (0..day).map(|i| json!({"id": i, "full_name": format!("a/r{i}")})).collect();
+            std::fs::write(bdir.join(&name), json!({"repos": repos, "source": day.to_string()}).to_string()).unwrap();
+        }
+        std::fs::write(bdir.join("state-2023-01-01.json"), "not json").unwrap();
+        std::fs::write(bdir.join("notes.txt"), "keep me").unwrap();
+        std::fs::create_dir_all(bdir.join("state-2023-01-02.json")).unwrap();
+        prune_backups(&bdir);
+        let remaining = backup_files(&bdir);
+        assert_eq!(remaining.len(), 14);
+        assert_eq!(remaining.first().unwrap().name, "state-2024-01-16.json");
+        assert_eq!(remaining.last().unwrap().name, "state-2024-01-03.json");
+        assert!(!bdir.join("state-2024-01-01.json").exists());
+        assert!(!bdir.join("state-2024-01-02.json").exists());
+        // Unknown names and directories are not treated as snapshots.
+        assert!(bdir.join("notes.txt").is_file());
+        assert!(bdir.join("state-2023-01-02.json").is_dir());
+        let listing = list_backups_in(&dir);
+        let items = listing["backups"].as_array().unwrap();
+        assert_eq!(items.len(), 14);
+        assert_eq!(items[0]["name"], "state-2024-01-16.json");
+        assert_eq!(items[0]["projects"], 16);
+        assert_eq!(items[13]["projects"], 3);
+        assert!(items.iter().all(|i| i["name"] != "state-2023-01-01.json"));
+        // Size cap: keep newest files that fit under the byte limit.
+        let dir2 = temp_dir("restore-cap");
+        let bdir2 = dir2.join("backups");
+        std::fs::create_dir_all(&bdir2).unwrap();
+        for day in 1..=4u32 {
+            std::fs::write(bdir2.join(format!("state-2024-03-{day:02}.json")), "0123456789").unwrap();
+        }
+        prune_backups_in(&bdir2, 14, 20);
+        let names: Vec<String> = backup_files(&bdir2).into_iter().map(|f| f.name).collect();
+        assert_eq!(names, vec!["state-2024-03-04.json", "state-2024-03-03.json"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn restore_point_snapshot_size_cap() {
+        let dir = temp_dir("restore-size");
+        let bdir = dir.join("backups");
+        std::fs::create_dir_all(&bdir).unwrap();
+        let err = write_snapshot_text(&bdir, "state-2024-01-01.json", "0123456789", 5).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(!bdir.join("state-2024-01-01.json").exists());
+        write_snapshot_text(&bdir, "state-2024-01-01.json", "01234", 5).unwrap();
+        assert_eq!(std::fs::read_to_string(bdir.join("state-2024-01-01.json")).unwrap(), "01234");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_point_cli_parsing() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(parse_main_args(&args(&["backups"]), None).unwrap(), MainAction::Run(Command::Backups));
+        assert_eq!(parse_main_args(&args(&["restore", "latest"]), None).unwrap(),
+                   MainAction::Run(Command::Restore { name: "latest".into() }));
+        assert_eq!(parse_main_args(&args(&["restore", "state-2024-02-29.json"]), Some("notaport")).unwrap(),
+                   MainAction::Run(Command::Restore { name: "state-2024-02-29.json".into() }));
+        assert_eq!(parse_main_args(&args(&["restore", "state-2024-02-29T12-34-56-789Z.json"]), None).unwrap(),
+                   MainAction::Run(Command::Restore { name: "state-2024-02-29T12-34-56-789Z.json".into() }));
+        for bad in [&["backups", "extra"][..], &["restore"][..], &["restore", "a", "b"][..],
+                    &["restore", "--bogus"][..], &["restore", "-x"][..]] {
+            assert!(parse_main_args(&args(bad), None).is_err(), "{bad:?}");
+        }
+        assert_eq!(human_size(512), "512 B");
+        assert_eq!(human_size(1536), "1.5 KB");
+        assert_eq!(human_size(2 * 1024 * 1024), "2.0 MB");
     }
 }

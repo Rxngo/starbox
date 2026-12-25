@@ -302,6 +302,18 @@
   .inbox-meta{margin:8px 0 12px;color:var(--muted);font-size:12px;line-height:1.45}
   .tag-card{width:min(480px,100%)}
   .tag-card h2{font-size:20px;line-height:24px}
+  .restore-card{width:min(520px,100%)}
+  .restore-card h2{font-size:20px;line-height:24px}
+  .backup-list{margin-top:14px;border-top:1px solid var(--line)}
+  .backup-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 0;
+    border-bottom:1px solid var(--line)}
+  .backup-row:last-child{border-bottom:0}
+  .backup-info{flex:1 1 170px;min-width:0}
+  .backup-when{display:block;color:var(--text);font-size:14px;line-height:20px;overflow-wrap:anywhere}
+  .backup-meta{display:block;color:var(--muted);font-size:12px;line-height:18px;
+    font-family:var(--mono);overflow-wrap:anywhere}
+  .backup-row .btn{flex:none;padding:0 14px}
+  .backup-note{color:var(--muted);font-size:12px;line-height:18px;margin-top:12px}
   .inbox-row{display:flex;gap:10px;align-items:baseline;width:100%;text-align:left;
     background:none;border:0;border-bottom:1px solid var(--line);color:var(--text);
     padding:12px 8px;cursor:pointer;font-size:14px}
@@ -780,6 +792,7 @@
             <button type="button" role="menuitem" id="mdBtn" title="Download as a Markdown awesome-list">Markdown</button>
             <button type="button" role="menuitem" id="exportBtn" title="Download this catalog as JSON">Export</button>
             <button type="button" role="menuitem" id="importBtn" title="Load a previously exported catalog">Import</button>
+            <button type="button" role="menuitem" id="restoreBtn" title="View and restore saved copies of your catalog">Restore Points…</button>
             <button type="button" role="menuitem" id="renameTagBtn" title="Rename a tag on every project that has it">Rename Tag…</button>
           </div>
         </div>
@@ -838,6 +851,7 @@
 <div class="triage" id="help" role="dialog" aria-modal="true" aria-label="Search operators and keyboard shortcuts"></div>
 <div class="triage" id="themeDialog" role="dialog" aria-modal="true" aria-label="Theme"></div>
 <div class="triage" id="tagDialog" role="dialog" aria-modal="true" aria-label="Rename Tag"></div>
+<div class="triage" id="restoreDialog" role="dialog" aria-modal="true" aria-label="Restore Points"></div>
 <div class="overlay" id="overlay"></div>
 <aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle" aria-hidden="true" inert></aside>
 <div class="toast" id="toast" role="status" aria-live="polite" title="Click to dismiss"></div>
@@ -1002,7 +1016,7 @@ async function syncState(){
       // The server assigns the stored version; use it as the next base.
       let savedAt = 0;
       try{ const out = await res.json(); if(out && Number.isSafeInteger(out.updated_at) && out.updated_at > 0) savedAt = out.updated_at; }catch(e){}
-      if(!savedAt){ adoptServerState(); return; }
+      if(!savedAt){ adoptServerState(); return true; }
       syncBase = savedAt;
       if(cacheWritesOk){
         cacheAt = savedAt;
@@ -1022,15 +1036,19 @@ async function syncState(){
       }
       if(!syncTimer) clearDirty();
       $("syncNote").textContent = "Catalog and notes saved to ~/.starbox.";
+      return true;
     }else if(res.status === 401){
       // apiFetch already showed the connection guidance.
+      return false;
     }else if(res.status === 409){
       $("syncNote").textContent = "A newer copy exists in ~/.starbox — adopting it.";
       adoptServerState();
+      return true;
     }else{
       $("syncNote").textContent = "Couldn't save to ~/.starbox (HTTP " + res.status + ") — browser copy still holds your data.";
+      return false;
     }
-  }catch(e){ $("syncNote").textContent = "Couldn't reach the local server — browser copy still holds your data."; }
+  }catch(e){ $("syncNote").textContent = "Couldn't reach the local server — browser copy still holds your data."; return false; }
   finally{ syncBusy = false; }
 }
 async function adoptServerState(){
@@ -2344,6 +2362,7 @@ $("fileMenu").addEventListener("focusout", e => {
 document.addEventListener("keydown", e => {
   if(e.key !== "Escape") return;
   if(fileMenuOpen){ setFileMenu(false); $("fileMenuBtn").focus(); }
+  else if($("restoreDialog").classList.contains("on")) closeRestoreDialog();
   else if($("tagDialog").classList.contains("on")) closeTagDialog();
   else if($("themeDialog").classList.contains("on")) closeThemeDialog();
   else if($("help").classList.contains("on")) closeHelp();
@@ -2452,6 +2471,152 @@ $("importFile").addEventListener("change", async e => {
     toast("Imported " + repos.length + " projects." + keptNote, true);
   }catch(err){ toast("That file doesn't look like a StarBox export."); }
 });
+
+// ---------- Restore points ----------
+function fmtBackupWhen(ms){
+  const d = new Date(ms);
+  if(!Number.isFinite(ms) || isNaN(d.getTime())) return "Saved copy";
+  const p = n => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) +
+    " " + p(d.getHours()) + ":" + p(d.getMinutes());
+}
+function fmtBackupSize(bytes){
+  if(!Number.isFinite(bytes) || bytes < 0) return "";
+  if(bytes < 1024) return bytes + " B";
+  if(bytes < 1048576) return (bytes / 1024).toFixed(bytes < 10240 ? 1 : 0) + " KB";
+  return (bytes / 1048576).toFixed(1) + " MB";
+}
+let restoreBusy = false;
+async function flushStateBeforeRestore(){
+  try{ if(flushDrawerSave) flushDrawerSave(); }catch(e){}
+  if(syncTimer){ clearTimeout(syncTimer); syncTimer = null; }
+  for(let i = 0; i < 100 && syncBusy; i++) await new Promise(r => setTimeout(r, 50));
+  if(syncBusy) return false;
+  if(isDirty()){
+    const saved = await syncState();
+    if(!saved) return false;
+    for(let i = 0; i < 100 && syncBusy; i++) await new Promise(r => setTimeout(r, 50));
+  }
+  return !syncBusy;
+}
+function openRestoreDialog(){
+  const box = $("restoreDialog");
+  box.innerHTML = '<div class="triage-card restore-card" tabindex="-1">' +
+    '<div class="triage-head"><h2>Restore Points</h2>' +
+    '<button class="btn ghost small" id="restoreClose" type="button">Close</button></div>' +
+    '<p class="desc-full" style="margin-top:8px">StarBox keeps one copy each day on the first change and one extra copy before every restore when there is saved state. The newest 14 copies are kept, up to 64 MB.</p>' +
+    '<p class="backup-note" id="restoreStatus" role="status">Loading restore points…</p>' +
+    '<div class="token-msg err" id="restoreErr" role="alert"></div>' +
+    "</div>";
+  $("restoreClose").onclick = closeRestoreDialog;
+  box.onclick = e => { if(e.target === box) closeRestoreDialog(); };
+  $("fileMenuBtn").focus({preventScroll: true});
+  openModal(box, "Restore Points", {focus: "#restoreClose"});
+  loadRestorePoints();
+}
+async function loadRestorePoints(){
+  const box = $("restoreDialog");
+  let list = [], failed = false;
+  try{
+    const res = await apiFetch("/api/backups");
+    if(!res.ok){ failed = true; }
+    else{
+      const data = await res.json();
+      list = Array.isArray(data.backups) ? data.backups : [];
+    }
+  }catch(e){ failed = true; }
+  if(!box.classList.contains("on") || !$("restoreStatus")) return;
+  if(failed){
+    $("restoreStatus").textContent = "Could not load restore points.";
+    $("restoreStatus").setAttribute("role", "alert");
+    return;
+  }
+  renderRestorePoints(list);
+}
+function renderRestorePoints(list){
+  const status = $("restoreStatus"), err = $("restoreErr");
+  if(!status || !err) return;
+  err.textContent = "";
+  if(!list.length){
+    status.textContent = "No restore points yet. One is saved the next time your catalog changes.";
+    return;
+  }
+  status.textContent = list.length + " saved cop" + (list.length === 1 ? "y" : "ies") +
+    ". Restoring saves the current state first.";
+  const listEl = document.createElement("div");
+  listEl.className = "backup-list";
+  for(const item of list){
+    if(!item || typeof item.name !== "string") continue;
+    const row = document.createElement("div");
+    row.className = "backup-row";
+    const info = document.createElement("div");
+    info.className = "backup-info";
+    const when = document.createElement("span");
+    when.className = "backup-when";
+    when.textContent = fmtBackupWhen(item.created_at);
+    const meta = document.createElement("span");
+    meta.className = "backup-meta";
+    const projects = Number(item.projects) || 0;
+    meta.textContent = projects + " project" + (projects === 1 ? "" : "s") +
+      " · " + fmtBackupSize(Number(item.size));
+    info.appendChild(when); info.appendChild(meta);
+    const btn = document.createElement("button");
+    btn.type = "button"; btn.className = "btn ghost small";
+    btn.textContent = "Restore"; btn.dataset.restoreName = item.name;
+    btn.setAttribute("aria-label", "Restore copy from " + fmtBackupWhen(item.created_at));
+    btn.onclick = () => restoreBackup(item);
+    row.appendChild(info); row.appendChild(btn);
+    listEl.appendChild(row);
+  }
+  status.insertAdjacentElement("afterend", listEl);
+}
+function closeRestoreDialog(){ closeModal($("restoreDialog")); }
+async function restoreBackup(item){
+  if(restoreBusy) return;
+  const when = fmtBackupWhen(item.created_at);
+  const projects = Number(item.projects) || 0;
+  if(!confirm("Restore the copy from " + when + " with " + projects + " project" +
+      (projects === 1 ? "" : "s") +
+      "? Your current state is saved as a restore point first."))
+    return;
+  const box = $("restoreDialog");
+  const err = $("restoreErr");
+  const buttons = [...box.querySelectorAll("button[data-restore-name]")];
+  restoreBusy = true;
+  buttons.forEach(b => b.disabled = true);
+  if(err) err.textContent = "";
+  try{
+    if(!(await flushStateBeforeRestore())){
+      const msg = "Could not save your latest changes before restoring. Try again.";
+      if(err) err.textContent = msg;
+      toast(msg, false);
+      return;
+    }
+    const res = await apiFetch("/api/backups/restore", {method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({name: item.name})});
+    let out = null;
+    try{ out = await res.json(); }catch(e){}
+    if(!res.ok){
+      const msg = (out && out.error) || "Could not restore that copy.";
+      if(err) err.textContent = msg;
+      toast(msg, false);
+      return;
+    }
+    closeRestoreDialog();
+    await adoptServerState();
+    const n = out && Number.isFinite(out.projects) ? out.projects : projects;
+    toast("Restored " + n + " project" + (n === 1 ? "" : "s") +
+      " from the copy saved " + when + ".", true);
+  }catch(e){
+    if(err) err.textContent = "Could not reach StarBox to restore that copy.";
+    toast("Could not reach StarBox to restore that copy.", false);
+  }finally{
+    restoreBusy = false;
+    buttons.forEach(b => b.disabled = false);
+  }
+}
+$("restoreBtn").onclick = openRestoreDialog;
 
 // ---------- Rename a tag across the catalog ----------
 function openTagDialog(){

@@ -28,6 +28,22 @@ once per group, and the Changes dialog shows progress and coverage. Removed
 the old "first 60" toast. The `/api/releases` reply now includes `auth` and
 `stopped` (with a `fatal` flag).
 
+### Restore points
+State snapshots live in `<data dir>/backups/` as 0600 files written atomically.
+StarBox saves one daily copy on the first write of each UTC day using the
+previous good state, plus one extra copy before every restore. Snapshots use
+the same key allowlist as state saves so tokens and unknown fields never
+enter a copy. Only the newest 14 copies are kept, up to 64 MB total. Restoring
+validates the name and file, bumps `updated_at` above the current version,
+keeps `.bak`, and works when `state.json` is corrupt or missing. A
+shape-invalid primary falls back to `.bak`, pending browser edits are saved
+before a UI restore, and pruning today's daily copy does not make StarBox
+write a second daily copy that UTC day. New
+`GET /api/backups` and `POST /api/backups/restore` routes, an **Actions →
+Restore Points…** dialog with date, size, project count, and a confirm that
+says the current state is saved first, and CLI commands `starbox backups` and
+`starbox restore <name|latest>`.
+
 ## v2.21 — Auto-load and toolbar polish
 More cards load in batches as you scroll near the end of the grid; Show More
 stays as a manual fallback. The Worth Another Look section is removed. Sync

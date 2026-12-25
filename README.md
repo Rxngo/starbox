@@ -121,6 +121,13 @@ token in the UI there instead of using `GITHUB_TOKEN` /
 
 - **Export** — JSON (re-importable, full personal layer) and Markdown
   awesome-list by category.
+- **Restore points** — StarBox saves a sanitized copy in
+  `~/.starbox/backups/` on the first change each UTC day (using the previous
+  good state) and one extra copy before every restore. It keeps the newest
+  14 copies up to 64 MB. Open **Actions → Restore Points…** or run
+  `starbox backups` / `starbox restore <name|latest>`. Restoring checks the
+  name and file, moves the state version forward, keeps `.bak`, and works
+  even when `state.json` is corrupt or missing.
 - **GitHub write-back** (`user` scope for Sync Lists, `public_repo` for
   Unstar and Undo) — **Sync Lists** mirrors categories into private native
   GitHub Lists (GitHub replaces each repo's membership, so synced repos land
@@ -132,7 +139,7 @@ token in the UI there instead of using `GITHUB_TOKEN` /
 
 - **Agent access** — `starbox mcp` serves MCP over stdio
   (`search_stars`, `list_categories`, `get_project`, `catalog_stats`,
-  `recent_changes`); CLI subcommands `search|list|show|categories|stats|changes`
+  `recent_changes`); CLI subcommands `search|list|show|categories|stats|changes|backups|restore`
   read the same state. Claude Code:
   `claude mcp add starbox -- /path/to/starbox mcp`
 
