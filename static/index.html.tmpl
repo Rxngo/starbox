@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <title>StarBox — your GitHub stars, organized</title>
-<script>var THEME_VARS=["--bg","--deep","--card","--raised","--chrome","--line","--line-hover","--card-hover-line","--topic-hover-line","--text","--secondary","--muted","--accent","--accent-text","--selection-bg","--selection-fg","--hover","--hover-raised","--danger","--btn-bg","--btn-fg","--btn-border","--btn-hover-bg","--btn-hover-fg","--wash","--cat-hover-bg","--edge-hi","--seg-on-bg","--seg-on-shadow","--lead-ring","--lead-tint","--picked-line","--picked-pick-bg","--picked-pick-line","--toast-err-border","--toast-err-fg","--toast-ok-border","--toast-ok-fg","--error-border","--health-ok","--health-quiet","--health-bad","--scrim","--shadow-drawer","--shadow-inbox","--shadow-triage","--shadow-bulkbar","--icon-select","--icon-search","--icon-clear"];try{var _t=localStorage.getItem("starbox.theme")||"dark";if(_t.charAt(0)==="{"){var _s=JSON.parse(_t);if(_s&&typeof _s==="object"){document.documentElement.dataset.theme=_s.mode==="light"?"light":"dark";var _v=_s.vars;if(_v&&typeof _v==="object")for(var _i=0;_i<THEME_VARS.length;_i++){var _k=THEME_VARS[_i];if(typeof _v[_k]==="string")document.documentElement.style.setProperty(_k,_v[_k]);}}}else if(_t==="light")document.documentElement.dataset.theme="light";}catch(_){}</script>
+<script>var THEME_VARS=["--bg","--deep","--card","--raised","--chrome","--line","--line-hover","--card-hover-line","--topic-hover-line","--text","--secondary","--muted","--accent","--accent-text","--selection-bg","--selection-fg","--hover","--hover-raised","--danger","--btn-bg","--btn-fg","--btn-border","--btn-hover-bg","--btn-hover-fg","--wash","--cat-hover-bg","--edge-hi","--seg-on-bg","--seg-on-shadow","--lead-ring","--lead-tint","--picked-line","--picked-pick-bg","--picked-pick-line","--toast-ok-border","--toast-ok-fg","--error-border","--health-ok","--health-quiet","--health-bad","--scrim","--shadow-drawer","--shadow-inbox","--shadow-triage","--shadow-bulkbar","--icon-select","--icon-search","--icon-clear"];try{var _t=localStorage.getItem("starbox.theme")||"dark";if(_t.charAt(0)==="{"){var _s=JSON.parse(_t);if(_s&&typeof _s==="object"){document.documentElement.dataset.theme=_s.mode==="light"?"light":"dark";var _v=_s.vars;if(_v&&typeof _v==="object")for(var _i=0;_i<THEME_VARS.length;_i++){var _k=THEME_VARS[_i];if(typeof _v[_k]==="string")document.documentElement.style.setProperty(_k,_v[_k]);}}}else if(_t==="light")document.documentElement.dataset.theme="light";}catch(_){}</script>
 <link rel="icon" type="image/svg+xml" href="/logo.svg">
 <style>
   /* Unslop pass (Dec 20, 2026): night-observatory ink ramp, amber signal
@@ -40,7 +40,6 @@
     --lead-ring:inset 0 0 0 1px rgba(255,255,255,.6); --lead-tint:transparent;
     --picked-line:rgba(237,130,65,.55); --picked-pick-bg:rgba(237,130,65,.18);
     --picked-pick-line:rgba(237,130,65,.6);
-    --toast-err-border:rgba(229,72,77,.45); --toast-err-fg:#ea6c70;
     --toast-ok-border:rgba(76,195,138,.45); --toast-ok-fg:#4cc38a;
     --error-border:rgba(229,72,77,.4);
     --health-ok:#4cc38a; --health-quiet:#d8a13a; --health-bad:#e5484d;
@@ -693,7 +692,7 @@
     --edge-hi:rgba(255,255,255,.7);
     --seg-on-bg:#fff; --seg-on-shadow:0 1px 2px rgba(17,17,19,.14);
     --lead-tint:rgba(23,23,26,.32);
-    --toast-err-fg:#8f1d1d; --toast-ok-fg:#11633c;
+    --toast-ok-fg:#11633c;
     --health-ok:#1f7a4d; --health-quiet:#956400; --health-bad:#c22f2f;
     --scrim:rgba(17,17,19,.35);
     --shadow-drawer:-24px 0 64px rgba(17,17,19,.2);
@@ -4208,7 +4207,6 @@ function themeFromVSCode(data){
   const bad = ensureContrast(pick(["errorForeground", "testing.iconFailed", "terminal.ansiRed",
     "terminal.ansiBrightRed", "gitDecoration.deletedResourceForeground"], bg) ||
     parseColor(mode === "dark" ? "#e5484d" : "#c22f2f"), surfaces, 3, mode);
-  const toastErrFg = ensureContrast(bad, [raised], 4.5, mode);
   const toastOkFg = ensureContrast(ok, [raised], 4.5, mode);
   const alpha = (col, a) => rgbaStr(col, a);
   const icon = body => 'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'' +
@@ -4237,7 +4235,6 @@ function themeFromVSCode(data){
     "--lead-tint": dk ? "transparent" : alpha(text, 0.3),
     "--picked-line": alpha(accent, 0.55), "--picked-pick-bg": alpha(accent, 0.18),
     "--picked-pick-line": alpha(accent, 0.6),
-    "--toast-err-border": alpha(bad, 0.45), "--toast-err-fg": toHex(toastErrFg),
     "--toast-ok-border": alpha(ok, 0.45), "--toast-ok-fg": toHex(toastOkFg),
     "--error-border": alpha(bad, 0.4),
     "--health-ok": toHex(ok), "--health-quiet": toHex(quiet), "--health-bad": toHex(bad),
@@ -4258,8 +4255,13 @@ function parseImportedThemes(){
   return raw.filter(t => t && typeof t.id === "string" && /^imp-[a-z0-9-]+$/i.test(t.id) &&
       typeof t.name === "string" && (t.mode === "dark" || t.mode === "light") &&
       t.vars && typeof t.vars === "object" && !Array.isArray(t.vars) &&
-      Object.keys(t.vars).every(k => THEME_VARS.includes(k) && typeof t.vars[k] === "string"))
-    .map(t => ({id:t.id, name:t.name, mode:t.mode, vars:t.vars}));
+      Object.keys(t.vars).every(k => typeof t.vars[k] === "string"))
+    .map(t => {
+      // Keep only current tokens so saved themes with retired tokens still load.
+      const vars = {};
+      for(const k of THEME_VARS) if(typeof t.vars[k] === "string") vars[k] = t.vars[k];
+      return {id:t.id, name:t.name, mode:t.mode, vars};
+    });
 }
 let importedThemes = parseImportedThemes();
 const findImported = id => importedThemes.find(t => t.id === id) || null;
