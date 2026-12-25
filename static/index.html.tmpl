@@ -297,7 +297,9 @@
   .inbox-card{background:var(--card);border:1px solid var(--line);border-radius:16px;
     width:min(560px,100%);max-height:80dvh;overflow-y:auto;padding:20px;
     box-shadow:var(--shadow-inbox)}
+  .inbox-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   .inbox-card h2{font-size:18px;font-weight:500;margin:0}
+  .inbox-meta{margin:8px 0 12px;color:var(--muted);font-size:12px;line-height:1.45}
   .tag-card{width:min(480px,100%)}
   .tag-card h2{font-size:20px;line-height:24px}
   .inbox-row{display:flex;gap:10px;align-items:baseline;width:100%;text-align:left;
@@ -937,8 +939,12 @@ const normalizeInbox = v => {
     .filter(e => e && typeof e === "object" && !Array.isArray(e)
       && typeof e.repo === "string" && typeof e.text === "string"
       && typeof e.read === "boolean" && validAt(e.at))
-    .map(e => ({id: typeof e.id === "string" ? e.id : String(e.at) + ":" + e.repo + ":" + e.text,
-      repo: e.repo, text: e.text, at: e.at, read: e.read}));
+    .map(e => {
+      const row = {id: typeof e.id === "string" ? e.id : String(e.at) + ":" + e.repo + ":" + e.text,
+        repo: e.repo, text: e.text, at: e.at, read: e.read};
+      if(typeof e.tag === "string" && e.tag) row.tag = e.tag;
+      return row;
+    });
   return {entries, lastRelease: plainObj(src.lastRelease)};
 };
 const SYNC_KEYS = new Set(["starbox.repos","starbox.source","starbox.overrides",
@@ -2984,12 +2990,18 @@ $("listsBtn").onclick = async () => {
 };
 
 // ---------- Changes inbox + release feed ----------
-function addInbox(repo, text, at){
-  inbox.entries.unshift({id: (at || Date.now()) + ":" + repo + ":" + text,
-    repo, text, at: at || Date.now(), read: false});
+function addInbox(repo, text, at, tag, defer){
+  const stamp = at || Date.now();
+  if(tag && inbox.entries.some(e => e.repo === repo && e.tag === tag)) return false;
+  const entry = {id: stamp + ":" + repo + ":" + text, repo, text, at: stamp, read: false};
+  if(tag) entry.tag = tag;
+  inbox.entries.unshift(entry);
   inbox.entries = inbox.entries.slice(0, 200);
-  store("starbox.inbox", JSON.stringify(inbox));
-  renderChangesBadge();
+  if(!defer){
+    store("starbox.inbox", JSON.stringify(inbox));
+    renderChangesBadge();
+  }
+  return true;
 }
 function renderChangesBadge(){
   const n = inbox.entries.filter(e => !e.read).length;
@@ -2997,40 +3009,233 @@ function renderChangesBadge(){
   badge.hidden = !n;
   badge.textContent = n;
 }
-let releaseCapNoted = false;
-async function checkReleases(){
-  const all = repos.filter(r => ["want","using"].includes(persOf(r).status));
-  const targets = all.slice(0, 60);
-  if(!targets.length) return;
-  if(all.length > 60 && !releaseCapNoted){
-    releaseCapNoted = true;
-    toast("Release checks cover your first 60 Want/Using projects (" +
-      all.length + " tracked).");
+// Release checks keep their own clock in this browser only
+// (starbox.releaseCheck): per-project check times, the tokenless daily
+// count, a short pause after a fatal GitHub error, and a pass lock shared
+// by open tabs. Never synced.
+const RELEASE_GROUP = 40, RELEASE_FRESH_MS = 864e5, RELEASE_DAILY_LIMIT = 50,
+  RELEASE_PAUSE_MS = 30 * 60 * 1000, RELEASE_LOCK_MS = 5 * 60 * 1000;
+let releaseChecking = false, releasePassChecked = 0, releaseAuth = null,
+  releaseBudgetNoted = false, releasePauseTimer = null;
+function releaseDay(now){
+  const d = new Date(now);
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" +
+    String(d.getDate()).padStart(2, "0");
+}
+function readReleaseCheck(){
+  const src = plainObj(readJSON("starbox.releaseCheck", {}));
+  const checked = {}, now = Date.now(), day = releaseDay(now);
+  for(const [name, at] of Object.entries(plainObj(src.checked)))
+    if(name && typeof at === "number" && Number.isFinite(at) && at > 0) checked[name] = at;
+  const used = src.day === day && typeof src.used === "number" && Number.isFinite(src.used)
+    ? Math.max(0, Math.floor(src.used)) : 0;
+  const pauseUntil = typeof src.pauseUntil === "number" && Number.isFinite(src.pauseUntil)
+    && src.pauseUntil > now ? src.pauseUntil : 0;
+  const lockUntil = typeof src.lockUntil === "number" && Number.isFinite(src.lockUntil)
+    && src.lockUntil > now ? src.lockUntil : 0;
+  const lockOwner = lockUntil && typeof src.lockOwner === "string" ? src.lockOwner : "";
+  return {checked, day, used, pauseUntil, lockOwner, lockUntil};
+}
+function saveReleaseCheck(book){
+  try{ localStorage.setItem("starbox.releaseCheck", JSON.stringify(book)); }catch(e){}
+}
+function scheduleReleaseCheck(delay){
+  clearTimeout(releasePauseTimer);
+  releasePauseTimer = setTimeout(() => { releasePauseTimer = null; checkReleases(); },
+    Math.max(250, delay));
+}
+const releaseTracked = () => repos.filter(r => ["want","using"].includes(persOf(r).status));
+// Due = never checked, or last checked at least 24 hours ago. Oldest first
+// (ties: most stars, then name) so one pass rotates through every tracked
+// project. Reads the live catalog every time so status or catalog changes
+// between groups are honored.
+function releaseDue(book, now){
+  return releaseTracked()
+    .filter(r => { const at = book.checked[r.full_name] || 0; return !at || now - at >= RELEASE_FRESH_MS; })
+    .sort((a,b) => ((book.checked[a.full_name] || 0) - (book.checked[b.full_name] || 0)) ||
+      (b.stars - a.stars) || a.full_name.localeCompare(b.full_name));
+}
+function releaseCoverageText(){
+  const tracked = releaseTracked();
+  if(!tracked.length) return "Release checks: mark projects Want to Try or Using It to track them.";
+  const book = readReleaseCheck(), now = Date.now();
+  const fresh = tracked.filter(r => {
+    const at = book.checked[r.full_name];
+    return at && now - at < RELEASE_FRESH_MS;
+  }).length;
+  const parts = [];
+  if(releaseChecking)
+    parts.push("Checking releases… " + releasePassChecked + " checked this pass.");
+  parts.push("Release checks: " + fresh + " of " + tracked.length +
+    " tracked projects checked in the last 24h.");
+  if(book.pauseUntil > now){
+    const mins = Math.max(1, Math.ceil((book.pauseUntil - now) / 60000));
+    parts.push("Paused for " + mins + " more minute" + (mins === 1 ? "" : "s") + " after a GitHub error.");
+  }else if(releaseAuth === false){
+    const left = Math.max(0, RELEASE_DAILY_LIMIT - book.used);
+    parts.push(left > 0
+      ? "No GitHub token: " + left + " of " + RELEASE_DAILY_LIMIT + " checks left today."
+      : "Daily limit reached: 50 checks without a token. Add a GitHub token to check all tracked projects.");
   }
+  return parts.join(" ");
+}
+function refreshInboxMeta(){
+  const meta = $("inboxMeta");
+  if(meta) meta.textContent = releaseCoverageText();
+}
+function noteReleaseBudget(){
+  if(releaseBudgetNoted) return;
+  releaseBudgetNoted = true;
+  toast("Daily release check limit reached: 50 checks without a GitHub token. Add a token to check all tracked projects.");
+}
+async function releaseRequest(repos){
+  const res = await apiFetch("/api/releases", {method: "POST", headers: headers(),
+    body: JSON.stringify({repos})});
+  let data = null;
+  try{ data = await res.json(); }catch(e){}
+  return {ok: res.ok, status: res.status, data};
+}
+const releaseErrorText = r =>
+  (r.data && typeof r.data.error === "string" && r.data.error) || ("HTTP " + r.status);
+// One rotating pass at a time (across tabs via the starbox.releaseCheck lock).
+// With a token there is no daily cap; without one, stop after 50 checks for
+// the current local day. A fatal GitHub answer pauses checks for 30 minutes,
+// then they resume on their own. Failed or omitted projects leave the due
+// list for this pass so the loop always advances. Check times are browser-only.
+async function checkReleases(){
+  if(releaseChecking) return;
+  if(releasePauseTimer){ clearTimeout(releasePauseTimer); releasePauseTimer = null; }
+  let book = readReleaseCheck();
+  const start = Date.now();
+  if(book.pauseUntil > start){
+    scheduleReleaseCheck(book.pauseUntil - start + 500);
+    refreshInboxMeta(); return;
+  }
+  if(!releaseDue(book, start).length){ refreshInboxMeta(); return; }
+  if(book.lockUntil > start){ refreshInboxMeta(); return; } // another tab is checking
+  releaseChecking = true;
+  releasePassChecked = 0;
+  const passId = start.toString(36) + "-" + Math.random().toString(36).slice(2);
+  const ownsLock = b => b.lockOwner === passId;
+  const attempted = new Set();
+  let firstError = "", errorCount = 0, pauseMsg = "", pauseUntil = 0,
+    stopMsg = "", budgetHit = false;
   try{
-    const res = await apiFetch("/api/releases", {method: "POST", headers: headers(),
-      body: JSON.stringify({repos: targets.map(r => r.full_name)})});
-    const data = await res.json();
-    if(!res.ok || !Array.isArray(data.releases)){
-      if(data && data.error) toast("Release check failed: " + data.error);
-      return;
+    book.lockOwner = passId;
+    book.lockUntil = start + RELEASE_LOCK_MS;
+    saveReleaseCheck(book);
+    // Empty probe: learns whether the server has a token (header or env)
+    // without spending a GitHub request. Another tab may have taken the
+    // lock in the meantime; only its owner continues.
+    const probe = await releaseRequest([]);
+    if(!probe.ok){ toast("Release check failed: " + releaseErrorText(probe)); return; }
+    if(!probe.data || typeof probe.data !== "object"){
+      toast("Release check failed: unexpected reply."); return;
     }
-    const failed = data.releases.filter(r => r.error);
-    if(failed.length)
-      toast("Release check hit " + failed.length + " error(s): " + failed[0].error);
-    let changed = false;
-    for(const rel of data.releases){
-      if(!rel.tag) continue;
-      const prev = inbox.lastRelease[rel.repo];
-      if(prev && prev !== rel.tag){
-        const r = repos.find(x => x.full_name === rel.repo);
-        addInbox(rel.repo, (r ? r.name : rel.repo) + " released " + rel.tag, Date.now());
-        changed = true;
+    releaseAuth = probe.data.auth === true;
+    book = readReleaseCheck();
+    if(!ownsLock(book)) return;
+    if(!releaseAuth && RELEASE_DAILY_LIMIT - book.used <= 0){
+      budgetHit = true;
+    }else{
+      refreshInboxMeta();
+      while(true){
+        book = readReleaseCheck();
+        const now = Date.now();
+        if(!ownsLock(book)) break;
+        if(book.pauseUntil > now) break;
+        const due = releaseDue(book, now).filter(r => !attempted.has(r.full_name));
+        if(!due.length) break;
+        let limit = RELEASE_GROUP;
+        if(!releaseAuth){
+          const left = Math.max(0, RELEASE_DAILY_LIMIT - book.used);
+          if(left <= 0){ budgetHit = true; break; }
+          limit = Math.min(limit, left);
+        }
+        const targets = due.slice(0, limit);
+        for(const r of targets) attempted.add(r.full_name);
+        book.lockUntil = now + RELEASE_LOCK_MS;
+        saveReleaseCheck(book);
+        const res = await releaseRequest(targets.map(r => r.full_name));
+        if(!res.ok){
+          errorCount++;
+          if(!firstError) firstError = releaseErrorText(res);
+          break;
+        }
+        const data = res.data;
+        if(!data || !Array.isArray(data.releases)){
+          errorCount++;
+          if(!firstError) firstError = "unexpected reply.";
+          break;
+        }
+        if(typeof data.auth === "boolean") releaseAuth = data.auth;
+        book = readReleaseCheck();
+        if(releaseAuth === false) book.used += targets.length;
+        const stopped = data.stopped && typeof data.stopped === "object" ? data.stopped : null;
+        const stoppedMsg = stopped && typeof stopped.message === "string" ? stopped.message : "";
+        const fatal = !!(stopped && stopped.fatal === true);
+        const checkedAt = Date.now();
+        let inboxChanged = false, okCount = 0;
+        for(const rel of data.releases){
+          if(!rel || typeof rel.repo !== "string") continue;
+          if(rel.error){
+            if(!fatal){ errorCount++; if(!firstError) firstError = rel.error; }
+            continue;
+          }
+          okCount++;
+          book.checked[rel.repo] = checkedAt;
+          if(!rel.tag){ continue; }
+          const prev = inbox.lastRelease[rel.repo];
+          if(prev && prev !== rel.tag){
+            const r = repos.find(x => x.full_name === rel.repo);
+            if(addInbox(rel.repo, (r ? r.name : rel.repo) + " released " + rel.tag,
+                Date.now(), rel.tag, true)) inboxChanged = true;
+          }
+          if(prev !== rel.tag){ inbox.lastRelease[rel.repo] = rel.tag; inboxChanged = true; }
+        }
+        releasePassChecked += okCount;
+        if(ownsLock(book)) book.lockUntil = Date.now() + RELEASE_LOCK_MS;
+        saveReleaseCheck(book);
+        if(inboxChanged){
+          store("starbox.inbox", JSON.stringify(inbox));
+          renderChangesBadge();
+        }
+        if(stopped){
+          if(fatal){
+            book = readReleaseCheck();
+            pauseUntil = Date.now() + RELEASE_PAUSE_MS;
+            book.pauseUntil = pauseUntil;
+            if(ownsLock(book)) book.lockUntil = Date.now() + RELEASE_LOCK_MS;
+            saveReleaseCheck(book);
+            pauseMsg = stoppedMsg || "GitHub rejected the release check.";
+          }else{
+            stopMsg = stoppedMsg || "the check ran out of time.";
+          }
+        }
+        refreshInboxMeta();
+        if(stopped) break;
       }
-      if(prev !== rel.tag){ inbox.lastRelease[rel.repo] = rel.tag; changed = true; }
     }
-    if(changed) store("starbox.inbox", JSON.stringify(inbox));
-  }catch(e){ /* offline/file preview — inbox just doesn't update */ }
+  }catch(e){
+    // offline/file preview — inbox just doesn't update
+  }finally{
+    releaseChecking = false;
+    const endBook = readReleaseCheck();
+    if(ownsLock(endBook)){
+      endBook.lockOwner = "";
+      endBook.lockUntil = 0;
+      saveReleaseCheck(endBook);
+    }
+    refreshInboxMeta();
+  }
+  if(pauseMsg){
+    toast("Release checks paused for 30 minutes: " + pauseMsg);
+    if(pauseUntil) scheduleReleaseCheck(pauseUntil - Date.now() + 500);
+  }else if(stopMsg) toast("Release checks stopped: " + stopMsg);
+  else if(budgetHit){ noteReleaseBudget(); }
+  else if(firstError){
+    toast("Release check hit " + errorCount + " error" + (errorCount === 1 ? "" : "s") + ": " + firstError);
+  }
 }
 function openInbox(opts = {}){
   const box = $("inbox");
@@ -3043,10 +3248,11 @@ function openInbox(opts = {}){
         ago(e.at) + "</span></button>").join("")
     : '<p class="desc-full">Nothing yet. Mark projects Want to Try or Using It and ' +
       "new releases will land here, along with catalog changes on refresh.</p>";
-  box.innerHTML = '<div class="inbox-card"><div style="display:flex;align-items:center;gap:8px">' +
+  box.innerHTML = '<div class="inbox-card"><div class="inbox-head">' +
     "<h2>Changes</h2><span style=\"flex:1\"></span>" +
     '<button class="btn ghost small" id="inboxReadAll">Mark All Read</button>' +
-    '<button class="btn ghost small" id="inboxClose">Close</button></div>' + rows + "</div>";
+    '<button class="btn ghost small" id="inboxClose">Close</button></div>' +
+    '<p class="inbox-meta" id="inboxMeta">' + esc(releaseCoverageText()) + "</p>" + rows + "</div>";
   $("inboxClose").onclick = closeInbox;
   $("inboxReadAll").onclick = () => {
     inbox.entries.forEach(e => e.read = true);
@@ -4343,6 +4549,7 @@ try{
 window.addEventListener("storage", e => {
   // Another tab edited: adopt its state instead of clobbering it.
   if(e.key === "starbox.updated_at") adoptServerState();
+  if(e.key === "starbox.releaseCheck") refreshInboxMeta();
 });
 // A page restored from the back/forward cache may have flushed on unload;
 // re-read the file before trusting the in-memory base again.

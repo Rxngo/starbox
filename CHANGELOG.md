@@ -14,6 +14,20 @@ card badge, `is:uncertain` (UI/CLI/MCP), and the queue agree; empty or
 malformed overrides are ignored. Choosing Auto clears the override and
 brings uncertainty back. Open reviews close when the catalog is reloaded.
 
+### Release checks for all tracked projects
+Release checks now rotate through every Want/Using project instead of the
+first 60: oldest first, 24-hour refresh per project, groups of 40, one pass
+at a time, re-reading the catalog between groups. Check times live only in
+this browser (`starbox.releaseCheck`), not in synced state. Without a GitHub
+token, checks stop at 50 per day with a note; with a token they cover all
+due projects. A fatal GitHub error stops the pass and pauses checks for 30
+minutes, then checks resume on their own. Failed or omitted projects do not
+stall a pass, and only one tab runs a pass at a time. Release alerts store
+the release tag on the inbox row to stop duplicate alerts, inbox saves happen
+once per group, and the Changes dialog shows progress and coverage. Removed
+the old "first 60" toast. The `/api/releases` reply now includes `auth` and
+`stopped` (with a `fatal` flag).
+
 ## v2.21 — Auto-load and toolbar polish
 More cards load in batches as you scroll near the end of the grid; Show More
 stays as a manual fallback. The Worth Another Look section is removed. Sync

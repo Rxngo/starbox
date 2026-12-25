@@ -101,7 +101,10 @@ token in the UI there instead of using `GITHUB_TOKEN` /
 - **Health + refresh diff** — Active / Quiet / Stale / Archived badges;
   refresh shows new, gone, archived, went stale.
 - **Changes inbox** — new releases for Want/Using projects, plus
-  starred/archived/stale events, with an unread badge.
+  starred/archived/stale events, with an unread badge. Release checks rotate
+  through every tracked project (oldest first, 24-hour refresh per project,
+  groups of 40). Without a token they stop at 50 checks per day; a fatal
+  GitHub error pauses them for 30 minutes. The Changes dialog shows coverage.
 
 ### Search & inspect
 

@@ -2051,6 +2051,25 @@ fn graphql_not_found(requested: &[String], found: &[String], null_aliases: &[Str
     out
 }
 
+/// Shape of the POST /api/releases reply. `auth` says whether a GitHub token
+/// was available for this call (stored header token or env token), so the UI
+/// knows if its tokenless daily cap applies. `stopped` is null, or the
+/// GitHub error that made the server skip the remaining batches; its `fatal`
+/// flag is true for auth/rate-limit stops, false for a timeout.
+fn releases_reply(out: Vec<Value>, invalid: usize, truncated: usize, auth: bool,
+    stopped: Option<(u16, String)>) -> Value {
+    json!({
+        "releases": out,
+        "invalid": invalid,
+        "truncated": truncated,
+        "auth": auth,
+        "stopped": stopped.map(|(code, message)| {
+            let fatal = fatal_github_status(code, &message);
+            json!({"code": code, "message": message, "fatal": fatal})
+        })
+    })
+}
+
 /// POST /api/releases {"repos": ["owner/repo", ...]} — latest release per repo.
 fn releases(body: &str, token: Option<&str>, deadline: Instant) -> Result<Value, (u16, String)> {
     let parsed: Value = serde_json::from_str(body)
@@ -2116,7 +2135,7 @@ fn releases(body: &str, token: Option<&str>, deadline: Instant) -> Result<Value,
             }
         }
     }
-    Ok(json!({"releases": out, "invalid": invalid, "truncated": truncated}))
+    Ok(releases_reply(out, invalid, truncated, token.is_some(), stopped))
 }
 
 /// POST /api/export {"filename": "starbox-catalog.json", "content": "..."}
@@ -4437,5 +4456,23 @@ mod tests {
         assert!(csp.contains("base-uri 'none'"));
         assert!(csp.contains("form-action 'none'"));
         assert!(csp.contains("script-src 'self' 'unsafe-inline'"));
+    }
+
+    #[test]
+    fn releases_reply_reports_auth_and_stopped() {
+        let ok = releases_reply(vec![json!({"repo": "a/b", "tag": "v1"})], 1, 2, false, None);
+        assert_eq!(ok["auth"], false);
+        assert!(ok["stopped"].is_null());
+        assert_eq!(ok["releases"][0]["repo"], "a/b");
+        assert_eq!(ok["invalid"], 1);
+        assert_eq!(ok["truncated"], 2);
+        let stopped = releases_reply(vec![], 0, 0, true, Some((403, "rate limit".into())));
+        assert_eq!(stopped["auth"], true);
+        assert_eq!(stopped["stopped"]["code"], 403);
+        assert_eq!(stopped["stopped"]["message"], "rate limit");
+        assert_eq!(stopped["stopped"]["fatal"], true);
+        assert!(stopped["releases"].as_array().unwrap().is_empty());
+        let timed_out = releases_reply(vec![], 0, 0, false, Some((504, "deadline".into())));
+        assert_eq!(timed_out["stopped"]["fatal"], false);
     }
 }
