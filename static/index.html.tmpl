@@ -530,7 +530,7 @@
   .filterbar select{width:auto;max-width:100%}
   .filterbar .btn{padding:0 12px}
   .scroll{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:20px var(--content-pad) 40px;animation:rise 400ms var(--ease)}
-  .scroll:focus-visible{outline:2px solid var(--accent-text);outline-offset:-2px;border-radius:0}
+  .scroll:focus{outline:none;border-radius:0}
   .scroll footer{border:0;text-align:center;padding:24px 0 0;font-size:12px;line-height:16px}
   .grid{gap:16px}
   .card{border-radius:14px;padding:20px}
@@ -570,7 +570,6 @@
     .content{min-height:0;overflow:visible}
     .topbar #search{flex:1 1 180px;width:auto}
     .scroll{overflow:visible;overscroll-behavior:auto;padding:16px 16px 40px}
-    .scroll:focus-visible{outline-offset:2px}
     #cats{display:flex;overflow-x:auto;gap:6px;padding-bottom:6px;scrollbar-width:none;min-width:0}
     #cats::-webkit-scrollbar{display:none}
     #cats .catwrap{flex:none}
