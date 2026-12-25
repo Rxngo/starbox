@@ -70,6 +70,14 @@
   a:hover{color:var(--text);text-decoration:underline;text-underline-offset:3px}
   button{font:inherit}
   :focus-visible{outline:2px solid var(--accent-text);outline-offset:2px;border-radius:8px}
+  /* Rounded scrollbars: a quiet pill thumb on a transparent track, so dialogs,
+     drawers and panels keep their rounded edges. */
+  ::-webkit-scrollbar{width:12px;height:12px}
+  ::-webkit-scrollbar-track{background:transparent}
+  ::-webkit-scrollbar-thumb{background:var(--muted);border-radius:999px;
+    border:3px solid transparent;background-clip:padding-box}
+  ::-webkit-scrollbar-thumb:hover{background:var(--secondary)}
+  ::-webkit-scrollbar-corner{background:transparent}
 
   .logo{font-size:17px;font-weight:500}
   .tag{margin-right:4px;color:var(--muted);font-size:13px}
@@ -218,10 +226,10 @@
   .empty svg{width:28px;height:28px;fill:none;stroke:var(--muted);stroke-width:1.5;margin-bottom:12px}
   .empty p{margin:0}
   .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);
-    background:var(--raised);
-    border:1px solid var(--toast-err-border);color:var(--toast-err-fg);padding:12px 20px;
+    background:#c22f2f;
+    border:1px solid #c22f2f;color:#fff;padding:12px 20px;
     border-radius:12px;max-width:min(680px,92vw);font-size:14px;z-index:50;display:none}
-  .toast.ok{border-color:var(--toast-ok-border);color:var(--toast-ok-fg)}
+  .toast.ok{background:var(--raised);border-color:var(--toast-ok-border);color:var(--toast-ok-fg)}
   .toast .toast-action{margin-left:14px;background:none;border:0;color:inherit;
     font:inherit;font-weight:500;text-decoration:underline;cursor:pointer;padding:0}
   .loading{text-align:center;color:var(--muted);padding:48px;font-size:14px}
