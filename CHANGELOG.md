@@ -3,6 +3,17 @@
 StarYard (now StarBox) was built Dec 19–20, 2026. The commit history starts
 at v2.3 and continues through v2.21; v1.0–v2.2 are summarized below.
 
+## Unreleased
+
+### Fix Categories review queue
+"Fix Categories" button (`c`) with a count badge opens a queue of close
+category calls, biggest stars first: Keep X, Use Y, Choose another
+(including custom categories), Back, Skip, Details, Exit. Any stored
+override now confirms a call, even when equal to the auto category, so the
+card badge, `is:uncertain` (UI/CLI/MCP), and the queue agree; empty or
+malformed overrides are ignored. Choosing Auto clears the override and
+brings uncertainty back. Open reviews close when the catalog is reloaded.
+
 ## v2.21 — Auto-load and toolbar polish
 More cards load in batches as you scroll near the end of the grid; Show More
 stays as a manual fallback. The Worth Another Look section is removed. Sync

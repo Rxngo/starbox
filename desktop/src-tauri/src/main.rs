@@ -77,6 +77,7 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
         .item(&item(app, "list", "List", Some("CmdOrCtrl+2"))?)
         .separator()
         .item(&item(app, "triage", "Triage", Some("CmdOrCtrl+T"))?)
+        .item(&item(app, "fix-categories", "Fix Categories", None)?)
         .separator();
     // Fullscreen is macOS-only in Tauri.
     #[cfg(target_os = "macos")]

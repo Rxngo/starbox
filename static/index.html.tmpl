@@ -189,6 +189,9 @@
   .desc{color:var(--secondary);font-size:14px;line-height:1.5;flex:1;display:-webkit-box;
     -webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
     min-height:calc(2 * 1.5em)}
+  .card mark{background:var(--selection-bg);color:var(--selection-fg);border-radius:3px;
+    padding:0 1px;font-weight:inherit}
+  .matchwhy{color:var(--muted);font-size:12px;line-height:16px}
   .topics{display:flex;flex-wrap:wrap;gap:8px}
   .topic{font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:6px;
     height:24px;padding:0 8px;display:inline-flex;align-items:center;cursor:pointer;background:none;
@@ -274,6 +277,14 @@
   .triage .sub{color:var(--muted);font-size:13px;line-height:18px}
   .triage .sub.mono{font-family:var(--mono)}
   .triage .topics{margin-top:12px}
+  #catReview .catcall{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-top:16px}
+  #catReview .catcall>div{background:var(--raised);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-width:0}
+  #catReview .catcall .k{display:block;color:var(--muted);font-size:12px;line-height:16px}
+  #catReview .catcall .v{display:block;color:var(--text);font-size:15px;font-weight:500;line-height:20px;overflow-wrap:anywhere}
+  #catReview .actions select{width:auto;flex:1 1 150px;min-width:0;max-width:100%}
+  #catReview .actions .btn{white-space:normal;max-width:100%;height:auto;min-height:40px;padding:6px 14px;line-height:20px}
+  #catReview .actions+.actions{margin-top:8px}
+  #catReview #crExit{margin-left:auto}
   .star{color:var(--accent-text)}
   .showmore{display:block;margin:24px auto 0}
   .badge-count[hidden]{display:none}
@@ -287,6 +298,8 @@
     width:min(560px,100%);max-height:80dvh;overflow-y:auto;padding:20px;
     box-shadow:var(--shadow-inbox)}
   .inbox-card h2{font-size:18px;font-weight:500;margin:0}
+  .tag-card{width:min(480px,100%)}
+  .tag-card h2{font-size:20px;line-height:24px}
   .inbox-row{display:flex;gap:10px;align-items:baseline;width:100%;text-align:left;
     background:none;border:0;border-bottom:1px solid var(--line);color:var(--text);
     padding:12px 8px;cursor:pointer;font-size:14px}
@@ -303,7 +316,7 @@
     background:var(--raised);
     border:1px solid var(--line);border-radius:12px;
     padding:10px 12px;display:none;gap:8px;align-items:center;flex-wrap:wrap;
-    max-width:min(1120px,94vw);flex-wrap:nowrap;overflow-x:auto;box-shadow:var(--shadow-bulkbar)}
+    justify-content:center;width:max-content;max-width:min(1120px,94vw);box-shadow:var(--shadow-bulkbar)}
   .bulkbar.on{display:flex}
   .bulkbar .count{font-family:var(--mono);font-size:13px;line-height:16px;color:var(--secondary);padding:0 8px;white-space:nowrap}
   .bulkbar select,.bulkbar input{height:32px;width:auto;font-size:14px;padding:0 12px}
@@ -363,6 +376,8 @@
   .ptag{font-size:12px;color:var(--secondary);background:var(--raised);cursor:pointer;
     border:1px solid transparent;
     border-radius:6px;padding:0 8px;height:24px;display:inline-flex;align-items:center}
+  .tagsugs{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+  .tagsugs:empty{display:none}
   .overlay{position:fixed;inset:0;background:var(--scrim);z-index:40;
     opacity:0;pointer-events:none;transition:opacity 180ms var(--ease)}
   .overlay.on{opacity:1;pointer-events:auto}
@@ -574,7 +589,7 @@
   .op-row span{color:var(--secondary);font-size:13px}
   .triage-card:focus{outline:none}
   @media(max-width:560px){
-    .bulkbar{left:12px;right:12px;transform:none;max-width:none;
+    .bulkbar{left:12px;right:12px;transform:none;width:auto;max-width:none;
       flex-wrap:wrap;overflow-x:visible;border-radius:12px;justify-content:center}
     .op-row button{min-width:0}
   }
@@ -763,6 +778,7 @@
             <button type="button" role="menuitem" id="mdBtn" title="Download as a Markdown awesome-list">Markdown</button>
             <button type="button" role="menuitem" id="exportBtn" title="Download this catalog as JSON">Export</button>
             <button type="button" role="menuitem" id="importBtn" title="Load a previously exported catalog">Import</button>
+            <button type="button" role="menuitem" id="renameTagBtn" title="Rename a tag on every project that has it">Rename Tag…</button>
           </div>
         </div>
       </div>
@@ -799,6 +815,7 @@
       <div class="spacer"></div>
       <button class="btn ghost" id="changesBtn" title="Release feed and catalog changes">Changes<span class="badge-count" id="changesBadge" hidden></span></button>
       <button class="btn ghost" id="triageBtn" title="Process un-annotated projects one by one (t)">Triage</button>
+      <button class="btn ghost" id="catReviewBtn" title="Review close category calls (c)">Fix Categories<span class="badge-count" id="catReviewCount" hidden></span></button>
       <button class="btn ghost" id="selectBtn" aria-pressed="false">Select</button>
       <button class="btn ghost" id="themeBtn" aria-label="Theme" title="Theme"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M18.7 5.3l-1.4 1.4M6.7 17.3l-1.4 1.4"/></svg></button>
     </div>
@@ -815,8 +832,10 @@
 <div class="sr" id="selectLive" aria-live="polite"></div>
 <div class="inbox" id="inbox" role="dialog" aria-modal="true" aria-label="Changes"></div>
 <div class="triage" id="triage" role="dialog" aria-modal="true" aria-label="Triage queue"></div>
+<div class="triage" id="catReview" role="dialog" aria-modal="true" aria-label="Fix categories"></div>
 <div class="triage" id="help" role="dialog" aria-modal="true" aria-label="Search operators and keyboard shortcuts"></div>
 <div class="triage" id="themeDialog" role="dialog" aria-modal="true" aria-label="Theme"></div>
+<div class="triage" id="tagDialog" role="dialog" aria-modal="true" aria-label="Rename Tag"></div>
 <div class="overlay" id="overlay"></div>
 <aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle" aria-hidden="true" inert></aside>
 <div class="toast" id="toast" role="status" aria-live="polite" title="Click to dismiss"></div>
@@ -1067,6 +1086,7 @@ async function adoptServerState(){
   adoptApplied = seq;
   clearTimeout(syncTimer); syncTimer = null;
   adoptingServerState = true;
+  invalidateBulkUndo();
   let migrated = false;
   try{
   repos = (Array.isArray(data.repos) ? data.repos : []).map(normalizeRepo).filter(Boolean);
@@ -1123,6 +1143,8 @@ async function adoptServerState(){
   }
   clearDirty();
   }finally{ adoptingServerState = false; }
+  // A replaced catalog invalidates an open category review snapshot.
+  dismissCatReview();
   // A key migration of adopted server data is a real edit: save it back.
   if(migrated){ markDirty(); scheduleSync(); }
   $("syncNote").textContent = "Catalog and notes loaded from ~/.starbox.";
@@ -1162,7 +1184,7 @@ function normalizePersonal(v){
   for(const [k, e] of Object.entries(plainObj(v))){
     if(!e || typeof e !== "object") continue;
     const entry = {status: STATUSES[e.status] ? e.status : "",
-      tags: Array.isArray(e.tags) ? e.tags.filter(t => typeof t === "string") : [],
+      tags: Array.isArray(e.tags) ? cleanTags(e.tags.filter(t => typeof t === "string")) : [],
       note: typeof e.note === "string" ? e.note : ""};
     if(entry.status || entry.note || entry.tags.length) out[k] = entry;
   }
@@ -1173,6 +1195,45 @@ const STATUSES = {want:"Want to Try", using:"Using It", reference:"Reference", d
 // and transfers); full_name fallback for imported/legacy entries.
 const keyOf = r => r.id ? String(r.id) : r.full_name;
 const persOf = r => personal[keyOf(r)] || personal[r.full_name] || {};
+// Tags are free text: trim them, reject commas, and drop case-insensitive
+// duplicates so one tag cannot appear twice in different spellings. Spaces,
+// hyphens, and underscores compare as the same character.
+function normTag(s){ return String(s || "").trim().toLowerCase().replace(/[-_\s]+/g, " "); }
+function cleanTags(list){
+  const out = [], seen = new Set();
+  for(const raw of (Array.isArray(list) ? list : [])){
+    const t = String(raw == null ? "" : raw).trim();
+    if(!t || t.includes(",")) continue;
+    const k = normTag(t);
+    if(!k || seen.has(k)) continue;
+    seen.add(k); out.push(t);
+  }
+  return out;
+}
+function allTags(){
+  const found = new Map();
+  for(const r of repos){
+    for(const t of (persOf(r).tags || [])){
+      const k = normTag(t);
+      if(!k) continue;
+      const cur = found.get(k);
+      if(cur) cur.count++;
+      else found.set(k, {name: String(t).trim(), count: 1});
+    }
+  }
+  return [...found.values()].sort((a,b) =>
+    a.name.localeCompare(b.name, undefined, {sensitivity: "base"}));
+}
+// Move a legacy name-keyed personal entry onto the stable id key before a
+// bulk write so the edit lands on the same entry the drawer reads.
+function writablePers(r){
+  const k = keyOf(r);
+  if(r.full_name !== k && personal[r.full_name] && !personal[k]){
+    personal[k] = {...personal[r.full_name]};
+    delete personal[r.full_name];
+  }
+  return k;
+}
 function migrateKeys(){
   let changed = false;
   for(const r of repos){
@@ -1219,7 +1280,46 @@ const esc = s => (s||"").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"
 const mdEsc = t => (t || "").replace(/\s+/g, " ").replace(/([\[\]`])/g, "\\$1");
 const fmt = n => n >= 1e6 ? (n/1e6).toFixed(1).replace(/\.0$/,"") + "M"
   : n >= 1000 ? (n/1000).toFixed(n >= 10000 ? 0 : 1).replace(/\.0$/,"") + "k" : "" + n;
-const catOf = r => overrides[keyOf(r)] || overrides[r.full_name] || r.category;
+// A non-empty string override is a manual category decision; id key wins,
+// then the legacy name key. Empty or malformed values are ignored, matching
+// the Rust category_for()/has_override() helpers.
+function overrideOf(r){
+  const a = overrides[keyOf(r)], b = overrides[r.full_name];
+  if(typeof a === "string" && a) return a;
+  if(typeof b === "string" && b) return b;
+  return "";
+}
+const hasOverride = r => !!overrideOf(r);
+// Close auto-categorization with no manual decision yet. The card badge,
+// is:uncertain, the Rust matcher, and the Fix Categories queue all use this.
+const isUncertain = r => !!(r.near_category && r.near_category !== r.category && !hasOverride(r));
+const uncertainRepos = () => repos.filter(isUncertain);
+const catOf = r => overrideOf(r) || r.category;
+// Category edits go through setCategoryOverride/restoreCategoryOverride so
+// the id key and the legacy name key stay consistent. Batched callers pass
+// save=false and store once.
+function setCategoryOverride(r, value, save = true){
+  const key = keyOf(r), name = r.full_name;
+  const prev = {
+    key: Object.prototype.hasOwnProperty.call(overrides, key) ? overrides[key] : undefined,
+    name: name !== key && Object.prototype.hasOwnProperty.call(overrides, name) ? overrides[name] : undefined,
+  };
+  if(value) overrides[key] = value; else delete overrides[key];
+  if(name !== key) delete overrides[name];
+  if(save) store("starbox.overrides", JSON.stringify(overrides));
+  return prev;
+}
+function restoreCategoryOverride(r, prev, save = true){
+  const key = keyOf(r), name = r.full_name;
+  if(prev.key === undefined) delete overrides[key]; else overrides[key] = prev.key;
+  if(name !== key){
+    if(prev.name === undefined) delete overrides[name]; else overrides[name] = prev.name;
+  }
+  if(save) store("starbox.overrides", JSON.stringify(overrides));
+}
+function removeCategoryOverrides(name){
+  for(const k of Object.keys(overrides)) if(overrides[k] === name) delete overrides[k];
+}
 function ago(iso){
   const t = typeof iso === "number" ? iso : Date.parse(iso || "");
   if(!Number.isFinite(t)) return "";
@@ -1383,6 +1483,8 @@ async function load(url, opts, commit){
     repos = (Array.isArray(data.repos) ? data.repos : []).map(normalizeRepo).filter(Boolean);
     migrateKeys();
     source = data.source || "";
+    invalidateBulkUndo();
+    dismissCatReview();
     showDiff(prevRepos, prevSource);
     resetFilters();
     const saved = store("starbox.repos", JSON.stringify(repos));
@@ -1612,7 +1714,7 @@ function refreshCards(list, kind){
     resetRenderCap(); render(); return;
   }
   for(const r of list) updateCardDom(r);
-  if(kind.includes("cat")) renderSidebar();
+  if(kind.includes("cat")){ renderSidebar(); renderCatReviewBadge(); }
   renderCollections();
   renderBulkbar();
   if(kind.includes("status")) renderStats(shownRepos.length);
@@ -1629,25 +1731,22 @@ function syncCardPick(c){
 }
 function syncAllPicks(){ document.querySelectorAll("#results .card").forEach(syncCardPick); }
 function onOverrideChange(sel){
-  const key = sel.dataset.override;
-  const prev = overrides[key], prevName = sel.dataset.name ? overrides[sel.dataset.name] : undefined;
-  if(sel.value) overrides[key] = sel.value; else delete overrides[key];
-  if(sel.dataset.name) delete overrides[sel.dataset.name];
-  store("starbox.overrides", JSON.stringify(overrides));
   const r = repos.find(x => x.full_name === sel.dataset.name);
-  if(r) refreshCards([r], "cat"); else render();
+  if(!r){ render(); return; }
+  const gen = stateGen;
+  const prev = setCategoryOverride(r, sel.value);
+  refreshCards([r], "cat");
   toast(sel.dataset.name + (sel.value
       ? " moved to " + sel.value + "."
       : " back to its auto category."), true, {
     label: "Undo",
     fn: () => {
-      if(prev === undefined) delete overrides[key]; else overrides[key] = prev;
-      if(sel.dataset.name){
-        if(prevName === undefined) delete overrides[sel.dataset.name];
-        else overrides[sel.dataset.name] = prevName;
-      }
-      store("starbox.overrides", JSON.stringify(overrides));
-      if(r) refreshCards([r], "cat"); else render();
+      if(stateGen !== gen)
+        return toast("State changed since that change — Undo is no longer available.");
+      const cur = repos.find(x => x.full_name === r.full_name);
+      if(!cur){ render(); return; }
+      restoreCategoryOverride(cur, prev);
+      refreshCards([cur], "cat");
     },
   });
 }
@@ -1658,7 +1757,7 @@ $("cats").addEventListener("click", e => {
   if(del){
     const name = del.dataset.delcat;
     customCats = customCats.filter(c => c !== name);
-    for(const k of Object.keys(overrides)) if(overrides[k] === name) delete overrides[k];
+    removeCategoryOverrides(name);
     if(activeCat === name) activeCat = "";
     store("starbox.customCats", JSON.stringify(customCats));
     store("starbox.overrides", JSON.stringify(overrides));
@@ -1681,7 +1780,7 @@ $("results").addEventListener("click", e => {
   const ptag = e.target.closest("[data-ptag]");
   if(ptag){
     if(selecting){ const c = ptag.closest(".card"); if(c) togglePick(c.dataset.repo, e.shiftKey); }
-    else appendSearch("tag:" + ptag.dataset.ptag.toLowerCase().replace(/\s+/g, "-"));
+    else appendSearch("tag:" + ptag.dataset.ptag.trim().toLowerCase().replace(/[-_\s]+/g, "-"));
     return;
   }
   const open = e.target.closest("[data-open]");
@@ -1710,9 +1809,10 @@ function render(){
   document.body.classList.toggle("has-catalog", repos.length > 0);
   // First-run chrome that can't do anything yet is disabled, not live.
   const noCatalog = !repos.length;
-  ["selectBtn","triageBtn","listsBtn","mdBtn","exportBtn"].forEach(id => {
+  ["selectBtn","triageBtn","catReviewBtn","listsBtn","mdBtn","exportBtn","renameTagBtn"].forEach(id => {
     const el = $(id); if(el) el.disabled = noCatalog;
   });
+  renderCatReviewBadge();
   $("search").disabled = noCatalog;
   $("search").placeholder = noCatalog
     ? "Load projects to search" : "Search";
@@ -1849,9 +1949,9 @@ function personalBlock(r){
   if(!pers.status && !pers.note && !(pers.tags || []).length) return "";
   return '<div class="personal">' +
     (pers.status ? '<span class="status-chip">' + esc(STATUSES[pers.status] || pers.status) + "</span>" : "") +
-    (pers.note ? '<div class="note">' + esc(pers.note) + "</div>" : "") +
+    (pers.note ? '<div class="note">' + hl(pers.note) + "</div>" : "") +
     ((pers.tags || []).length ? '<div class="ptags">' + pers.tags.map(t =>
-      '<button class="ptag" data-ptag="' + esc(t) + '" title="Filter by this tag">' + esc(t) + "</button>").join("") + "</div>" : "") +
+      '<button class="ptag" data-ptag="' + esc(t) + '" title="Filter by this tag">' + hl(t) + "</button>").join("") + "</div>" : "") +
   "</div>";
 }
 
@@ -1893,6 +1993,7 @@ async function openDrawer(fullName){
     "</select>" +
     '<label for="dTags">Tags (comma separated)</label>' +
     '<input type="text" id="dTags" value="' + esc((pers.tags || []).join(", ")) + '" placeholder="self-host, try-on-mac">' +
+    '<div class="tagsugs" id="dTagSugs" role="group" aria-label="Existing tags"></div>' +
     '<label for="dNote">Why did you star this?</label>' +
     '<textarea id="dNote" placeholder="What it is for, what to try, what it replaces…">' + esc(pers.note || "") + "</textarea>" +
     '<div id="drawerDetail"><div class="loading"><span class="spin"></span>Loading README and latest release…</div></div>';
@@ -1915,12 +2016,34 @@ async function openDrawer(fullName){
   $("drawerClose").onclick = closeDrawer;
   $("drawerClose").focus({preventScroll: true});
   let saveTimer = null, drawerEdited = false;
+  const tagInput = $("dTags");
+  const renderTagSugs = () => {
+    const box = $("dTagSugs");
+    if(!box || !tagInput) return;
+    const parts = tagInput.value.split(",");
+    const partial = normTag(parts[parts.length - 1]);
+    const chosen = new Set(parts.slice(0, -1).map(normTag).filter(Boolean));
+    const picks = allTags().map(t => t.name)
+      .filter(t => !chosen.has(normTag(t)) && (!partial || normTag(t).includes(partial)))
+      .slice(0, 8);
+    box.innerHTML = picks.map(t => '<button type="button" class="ptag" data-sug="' +
+      esc(t) + '">' + esc(t) + "</button>").join("");
+    box.querySelectorAll("[data-sug]").forEach(b => b.onclick = () => {
+      const keep = tagInput.value.split(",").slice(0, -1)
+        .map(s => s.trim()).filter(Boolean);
+      tagInput.value = (keep.length ? keep.join(", ") + ", " : "") + b.dataset.sug + ", ";
+      tagInput.focus({preventScroll: true});
+      try{ tagInput.setSelectionRange(tagInput.value.length, tagInput.value.length); }catch(_){}
+      tagInput.dispatchEvent(new Event("input", {bubbles: true}));
+    });
+  };
+  renderTagSugs();
   const save = () => {
     if(drawerRepo !== r || !$("dNote") || !drawerEdited) return;
     drawerEdited = false;
     const entry = {
       status: $("dStatus").value,
-      tags: $("dTags").value.split(",").map(s => s.trim()).filter(Boolean),
+      tags: cleanTags($("dTags").value.split(",")),
       note: $("dNote").value.trim(),
     };
     const prev = personal[keyOf(r)] || {};
@@ -1937,6 +2060,7 @@ async function openDrawer(fullName){
   };
   flushDrawerSave = () => { clearTimeout(saveTimer); if($("dNote")) save(); };
   ["dStatus","dTags","dNote"].forEach(id => $(id).addEventListener("input", () => {
+    if(id === "dTags") renderTagSugs();
     drawerEdited = true;
     const el = $("savedNote"); if(el) el.textContent = "saving…";
     clearTimeout(saveTimer); saveTimer = setTimeout(save, 350);
@@ -2036,7 +2160,7 @@ function fillCatSelect(sel){
   }, true));
 function card(r){
   const cat = catOf(r), health = healthOf(r);
-  const ov = overrides[keyOf(r)];
+  const ov = overrideOf(r);
   const opts = '<option value="">Auto: ' + esc(r.category) + "</option>" +
     (ov && allCats().includes(ov) ? "<option selected>" + esc(ov) + "</option>" : "");
   return '<article class="card' + (selected.has(r.full_name) ? " picked" : "") +
@@ -2048,19 +2172,20 @@ function card(r){
       "</div>" +
       '<div><button class="name" data-open="' + esc(r.full_name) + '" data-focus-key="open:' + esc(r.full_name) +
       '"' + (selecting ? ' aria-pressed="' + selected.has(r.full_name) + '"' : "") +
-      ' title="Open details, notes, README">' + esc(r.name) + '</button><div class="owner">' + esc(r.owner) + "</div></div>" +
-      '<span class="badge catlabel">' + esc(cat) +
-      (r.near_category && cat === r.category
+      ' title="Open details, notes, README">' + hl(r.name) + '</button><div class="owner">' + hl(r.owner) + "</div></div>" +
+      '<span class="badge catlabel">' + hl(cat) +
+      (isUncertain(r)
         ? ' <span class="near" title="Close call — auto-categorization nearly picked ' +
           esc(r.near_category) + '. Fix with the dropdown below if wrong.">near ' +
-          esc(r.near_category) + "</span>"
+          hl(r.near_category) + "</span>"
         : "") + "</span></div>" +
-    '<div class="desc">' + esc(r.description || "No description on GitHub.") + "</div>" +
+    '<div class="desc">' + (r.description ? hl(r.description) : "No description on GitHub.") + "</div>" +
+    matchWhy(r) +
     (r.topics.length ? '<div class="topics">' + r.topics.slice(0,4).map(t =>
-      '<button class="topic" data-topic="' + esc(t) + '" data-focus-key="topic:' + esc(t) + '">' + esc(t) + "</button>").join("") + "</div>" : "") +
+      '<button class="topic" data-topic="' + esc(t) + '" data-focus-key="topic:' + esc(t) + '">' + hl(t) + "</button>").join("") + "</div>" : "") +
     '<div class="meta">' +
       "<span>" + ICON_STAR + " " + fmt(r.stars) + "</span>" +
-      (r.language ? "<span>" + esc(r.language) + "</span>" : "") +
+      (r.language ? "<span>" + hl(r.language) + "</span>" : "") +
       (r.license ? "<span>" + esc(r.license) + "</span>" : "") +
       (r.pushed_at ? "<span>updated " + ago(r.pushed_at) + "</span>" : "") +
       (r.starred_at ? "<span>starred " + ago(r.starred_at) + "</span>" : "") +
@@ -2213,8 +2338,10 @@ $("fileMenu").addEventListener("focusout", e => {
 document.addEventListener("keydown", e => {
   if(e.key !== "Escape") return;
   if(fileMenuOpen){ setFileMenu(false); $("fileMenuBtn").focus(); }
+  else if($("tagDialog").classList.contains("on")) closeTagDialog();
   else if($("themeDialog").classList.contains("on")) closeThemeDialog();
   else if($("help").classList.contains("on")) closeHelp();
+  else if($("catReview").classList.contains("on")) return; // review handler owns it
   else if($("triage").classList.contains("on")) return; // triage handler owns it
   else if($("inbox").classList.contains("on")) closeInbox();
   else if(drawerRepo) closeDrawer();
@@ -2312,11 +2439,106 @@ $("importFile").addEventListener("change", async e => {
     if(data.list){ $("repoList").value = data.list; store("starbox.list", data.list); }
     store("starbox.lastLoad", String(Date.now()));
     migrateKeys();
+    invalidateBulkUndo();
+    dismissCatReview();
     loadError = null;
     resetFilters(); render(); renderChangesBadge();
     toast("Imported " + repos.length + " projects." + keptNote, true);
   }catch(err){ toast("That file doesn't look like a StarBox export."); }
 });
+
+// ---------- Rename a tag across the catalog ----------
+function openTagDialog(){
+  const tags = allTags();
+  if(!tags.length)
+    return toast("No tags yet — add tags in a project's details first.");
+  const box = $("tagDialog");
+  box.innerHTML = '<div class="triage-card tag-card" tabindex="-1">' +
+    '<div class="triage-head"><h2>Rename Tag</h2>' +
+    '<button class="btn ghost small" id="tagClose" type="button">Close</button></div>' +
+    '<p class="desc-full" style="margin-top:8px">Pick a tag and type its new name. ' +
+      'Projects that already have the new tag keep one copy.</p>' +
+    '<label class="token-label" for="renameTagOld" style="margin-top:12px">Tag to rename</label>' +
+    '<select id="renameTagOld">' +
+      tags.map(t => '<option value="' + esc(t.name) + '">' + esc(t.name) +
+        " (" + t.count + ")</option>").join("") +
+    "</select>" +
+    '<label class="token-label" for="renameTagNew" style="margin-top:12px">New tag name</label>' +
+    '<input type="text" id="renameTagNew" maxlength="40" autocomplete="off" spellcheck="false" value="' +
+      esc(tags[0].name) + '">' +
+    '<div class="token-msg err" id="renameTagErr" role="alert"></div>' +
+    '<div class="actions">' +
+      '<button class="btn" id="renameTagSave" type="button">Rename</button>' +
+      '<button class="btn ghost" id="renameTagCancel" type="button">Cancel</button>' +
+    "</div></div>";
+  const oldSel = $("renameTagOld"), newInput = $("renameTagNew"), err = $("renameTagErr");
+  oldSel.onchange = () => {
+    newInput.value = oldSel.value; err.textContent = "";
+    newInput.focus({preventScroll: true}); newInput.select();
+  };
+  newInput.addEventListener("input", () => { err.textContent = ""; });
+  newInput.addEventListener("keydown", e => {
+    if(e.key === "Enter"){ e.preventDefault(); renameTag(); }
+  });
+  $("tagClose").onclick = closeTagDialog;
+  $("renameTagCancel").onclick = closeTagDialog;
+  $("renameTagSave").onclick = renameTag;
+  box.onclick = e => { if(e.target === box) closeTagDialog(); };
+  $("fileMenuBtn").focus({preventScroll: true});
+  openModal(box, "Rename Tag", {focus: "#renameTagNew"});
+  newInput.select();
+}
+function closeTagDialog(){ closeModal($("tagDialog")); }
+function renameTag(){
+  const oldSel = $("renameTagOld"), newInput = $("renameTagNew"), err = $("renameTagErr");
+  if(!oldSel || !newInput || !err) return;
+  const oldName = oldSel.value, nextName = newInput.value.trim();
+  const oldKey = normTag(oldName), newKey = normTag(nextName);
+  err.textContent = "";
+  if(!oldKey){ err.textContent = "Pick a tag to rename."; return; }
+  if(!newKey){ err.textContent = "Type a new tag name first."; newInput.focus(); return; }
+  if(nextName.includes(",")){ err.textContent = "A tag cannot contain a comma."; newInput.focus(); return; }
+  if(nextName === oldName){ err.textContent = "That is already the tag's name."; newInput.focus(); return; }
+  const gen = stateGen, items = [], touched = new Set();
+  for(const [k, e] of Object.entries(personal)){
+    if(!e || !Array.isArray(e.tags) || !e.tags.length) continue;
+    const before = e.tags;
+    const hasOld = before.some(t => normTag(t) === oldKey);
+    const after = cleanTags(before.flatMap(t => {
+      const k = normTag(t);
+      if(k === oldKey || (hasOld && k === newKey)) return [nextName];
+      return [t];
+    }));
+    if(after.length === before.length && after.every((t, i) => t === before[i])) continue;
+    items.push({key: k, prev: before.slice()});
+    personal[k] = {...e, tags: after};
+    touched.add(k);
+  }
+  if(!items.length){ err.textContent = "No projects have that tag."; return; }
+  store("starbox.personal", JSON.stringify(personal));
+  const touchedRepos = repos.filter(r => touched.has(keyOf(r)) || touched.has(r.full_name));
+  const count = touchedRepos.length;
+  closeTagDialog();
+  refreshCards(touchedRepos, "tag");
+  toast('Renamed "' + oldName + '" to "' + nextName + '"' +
+    (count ? " on " + count + " project" + (count === 1 ? "" : "s") : "") + ".", true, {
+    label: "Undo",
+    fn: () => {
+      if(stateGen !== gen) return toast("State changed since the rename — Undo is no longer available.");
+      for(const item of items){
+        const e = personal[item.key];
+        if(!e) continue;
+        const tags = cleanTags(item.prev);
+        if(e.status || e.note || tags.length) personal[item.key] = {...e, tags};
+        else delete personal[item.key];
+      }
+      store("starbox.personal", JSON.stringify(personal));
+      refreshCards(repos.filter(r => touched.has(keyOf(r)) || touched.has(r.full_name)), "tag");
+      toast("Restored the old tag name.", true);
+    }
+  });
+}
+$("renameTagBtn").onclick = openTagDialog;
 
 $("viewGrid").onclick = () => setView("grid");
 $("viewList").onclick = () => setView("list");
@@ -2392,12 +2614,18 @@ $("oauthBtn").onclick = async () => {
 
 // ---------- Bulk actions ----------
 let selecting = false, selected = new Set(), lastPicked = null, selectLiveTimer = null;
+// stateGen changes whenever the whole catalog is replaced (server adopt,
+// import, or a fresh load), so old Undo actions cannot write over new state.
+let stateGen = 0, bulkUndo = null;
+// Any wholesale catalog replacement (server adopt, import, a new load)
+// invalidates an old bulk Undo so it can never write stale values.
+function invalidateBulkUndo(){ stateGen++; bulkUndo = null; }
 function setSelecting(on){
   selecting = on;
   document.body.classList.toggle("selecting", on);
   $("selectBtn").setAttribute("aria-pressed", on);
   $("selectBtn").textContent = on ? "Done" : "Select";
-  if(!on) selected.clear();
+  if(!on){ selected.clear(); bulkUndo = null; }
   renderBulkbar(); syncAllPicks();
 }
 function togglePick(fullName, shift){
@@ -2429,6 +2657,8 @@ function renderBulkbar(){
   const prevTag = $("bulkTag");
   const savedTag = prevTag ? prevTag.value : "";
   const tagFocused = prevTag && document.activeElement === prevTag;
+  const focusId = document.activeElement && bar.contains(document.activeElement)
+    ? document.activeElement.id : "";
   announceSelected();
   if(!selecting){
     bar.className = "bulkbar"; bar.innerHTML = "";
@@ -2438,15 +2668,20 @@ function renderBulkbar(){
   bar.className = "bulkbar on";
   document.body.classList.add("bulkbar-on");
   const none = !selected.size, dis = none ? " disabled" : "";
+  const canUndo = bulkUndo && bulkUndo.gen === stateGen;
   bar.innerHTML = '<span class="count">' + selected.size + ' selected</span>' +
     '<button class="btn ghost small" id="bulkSelectVisible">Select Visible</button>' +
     '<button class="btn ghost small" id="bulkClear"' + dis + '>Clear</button>' +
+    (canUndo ? '<button class="btn ghost small" id="bulkUndo" title="Undo the last bulk change">Undo</button>' : "") +
     '<select id="bulkCat" aria-label="Set category"' + dis + '><option value="">Category…</option>' +
       allCats().map(c => "<option>" + esc(c) + "</option>").join("") + "</select>" +
     '<select id="bulkStatus" aria-label="Set status"' + dis + '><option value="">Status…</option>' +
       Object.entries(STATUSES).map(([k,v]) => '<option value="' + k + '">' + v + "</option>").join("") + "</select>" +
-    '<input type="text" id="bulkTag" placeholder="Add tag" aria-label="Add tag"' + dis + '>' +
+    '<input type="text" id="bulkTag" placeholder="Add tag" aria-label="Tag" list="tagList"' + dis + '>' +
+    '<datalist id="tagList">' + allTags().map(t => '<option value="' + esc(t.name) + '">').join("") + "</datalist>" +
     '<button class="btn ghost small" id="bulkTagBtn"' + dis + '>Tag</button>' +
+    '<button class="btn ghost small" id="bulkUntag" aria-label="Remove tag"' + dis +
+      ' title="Remove this tag from the selected projects">Remove</button>' +
     (selected.size >= 2 && selected.size <= 4
       ? '<button class="btn ghost small" id="bulkCompare">Compare</button>' : "") +
     '<button class="btn ghost small" id="bulkMd"' + dis + '>Markdown</button>' +
@@ -2458,37 +2693,87 @@ function renderBulkbar(){
     syncAllPicks(); renderBulkbar();
   };
   const picked = () => repos.filter(r => selected.has(r.full_name));
+  const saveTags = (plan, message) => {
+    bulkUndo = {kind: "tags", gen: stateGen,
+      items: plan.map(p => ({key: keyOf(p.r), prev: p.prev}))};
+    for(const p of plan){
+      const k = writablePers(p.r);
+      const entry = {...(personal[k] || {}), tags: p.next, _name: p.r.full_name};
+      if(entry.status || entry.note || (entry.tags || []).length) personal[k] = entry;
+      else delete personal[k];
+    }
+    store("starbox.personal", JSON.stringify(personal));
+    toast(message, true);
+    refreshCards(plan.map(p => p.r), "tag");
+  };
   $("bulkCat").onchange = e => {
-    if(!e.target.value) return;
-    picked().forEach(r => overrides[keyOf(r)] = e.target.value);
+    const v = e.target.value;
+    if(!v) return;
+    const list = picked();
+    if(!list.length) return;
+    bulkUndo = {kind: "cat", gen: stateGen, items: list.map(r => {
+      const prev = setCategoryOverride(r, v, false);
+      return {key: keyOf(r), name: r.full_name,
+        hadKey: prev.key !== undefined, keyVal: prev.key,
+        hadName: prev.name !== undefined, nameVal: prev.name};
+    })};
     store("starbox.overrides", JSON.stringify(overrides));
-    toast(selected.size + " moved to " + e.target.value + ".", true);
-    refreshCards(picked(), "cat");
+    toast(list.length + " moved to " + v + ".", true);
+    refreshCards(list, "cat");
   };
   $("bulkStatus").onchange = e => {
-    if(!e.target.value) return;
-    picked().forEach(r => personal[keyOf(r)] =
-      {...(personal[keyOf(r)] || {}), status: e.target.value, _name: r.full_name});
+    const v = e.target.value;
+    if(!v) return;
+    const list = picked();
+    if(!list.length) return;
+    bulkUndo = {kind: "status", gen: stateGen, items: list.map(r => ({
+      key: keyOf(r), prev: persOf(r).status || ""}))};
+    list.forEach(r => {
+      const k = writablePers(r);
+      personal[k] = {...(personal[k] || {}), status: v, _name: r.full_name};
+    });
     store("starbox.personal", JSON.stringify(personal));
-    toast(selected.size + " set to " + STATUSES[e.target.value] + ".", true);
-    refreshCards(picked(), "status");
+    toast(list.length + " set to " + STATUSES[v] + ".", true);
+    refreshCards(list, "status");
   };
   if(savedTag && $("bulkTag")){ $("bulkTag").value = savedTag;
     if(tagFocused) $("bulkTag").focus({preventScroll: true}); }
+  if(focusId && focusId !== "bulkTag"){
+    const back = $(focusId);
+    const target = back && !back.disabled ? back : $("bulkSelectVisible");
+    if(target) target.focus({preventScroll: true});
+  }
   $("bulkTag").addEventListener("keydown", e => {
     if(e.key === "Enter"){ e.preventDefault(); $("bulkTagBtn").click(); } });
   $("bulkTagBtn").onclick = () => {
     const tag = $("bulkTag").value.trim();
     if(!tag) return;
-    picked().forEach(r => {
-      const entry = {...(personal[keyOf(r)] || {}), _name: r.full_name};
-      entry.tags = [...new Set([...(entry.tags || []), tag])];
-      personal[keyOf(r)] = entry;
-    });
-    store("starbox.personal", JSON.stringify(personal));
-    toast("Tagged " + selected.size + " with " + tag + ".", true);
-    refreshCards(picked(), "tag");
+    if(tag.includes(",")) return toast("A tag cannot contain a comma.");
+    const plan = [];
+    for(const r of picked()){
+      const prev = persOf(r).tags || [];
+      const next = cleanTags([...prev, tag]);
+      const same = next.length === prev.length && next.every((t, i) => t === prev[i]);
+      if(!same) plan.push({r, prev: [...prev], next});
+    }
+    if(!plan.length) return toast("All selected projects already have that tag.", true);
+    saveTags(plan, "Tagged " + plan.length + " project" + (plan.length === 1 ? "" : "s") + " with " + tag + ".");
   };
+  $("bulkUntag").onclick = () => {
+    const tag = $("bulkTag").value.trim();
+    if(!tag) return;
+    if(tag.includes(",")) return toast("A tag cannot contain a comma.");
+    const key = normTag(tag), plan = [];
+    for(const r of picked()){
+      const prev = persOf(r).tags || [];
+      const next = prev.filter(t => normTag(t) !== key);
+      if(next.length !== prev.length) plan.push({r, prev: [...prev], next});
+    }
+    if(!plan.length) return toast("None of the selected projects have that tag.");
+    saveTags(plan, "Removed tag " + tag + " from " + plan.length + " project" + (plan.length === 1 ? "" : "s") + ".");
+  };
+  const undoBtn = $("bulkUndo");
+  if(undoBtn) undoBtn.onclick = undoBulk;
   $("bulkMd").onclick = () => {
     const lines = picked().map(r =>
       "- [" + mdEsc(r.name) + "](" + r.html_url + ") — " + mdEsc(r.description));
@@ -2498,6 +2783,48 @@ function renderBulkbar(){
   $("bulkUnstar").onclick = () => unstarRepos(picked());
   const cmp = $("bulkCompare");
   if(cmp) cmp.onclick = () => openCompare(picked());
+}
+// Undo restores only the field the bulk action changed, so later edits to
+// notes, status, or tags stay. Repos removed from the catalog are skipped.
+function undoBulk(){
+  const snap = bulkUndo;
+  bulkUndo = null;
+  if(!snap || snap.gen !== stateGen){ renderBulkbar(); return; }
+  const touched = [];
+  if(snap.kind === "cat"){
+    for(const item of snap.items){
+      const r = repos.find(x => keyOf(x) === item.key);
+      if(!r) continue;
+      restoreCategoryOverride(r, {
+        key: item.hadKey ? item.keyVal : undefined,
+        name: item.name !== item.key && item.hadName ? item.nameVal : undefined,
+      }, false);
+      touched.push(r);
+    }
+    if(!touched.length){ renderBulkbar(); return toast("Those projects are no longer in the catalog."); }
+    store("starbox.overrides", JSON.stringify(overrides));
+    toast("Restored the previous category on " + touched.length + " project" + (touched.length === 1 ? "" : "s") + ".", true);
+    refreshCards(touched, "cat");
+  }else{
+    for(const item of snap.items){
+      const r = repos.find(x => keyOf(x) === item.key);
+      if(!r) continue;
+      const k = keyOf(r);
+      const entry = {...(personal[k] || personal[r.full_name] || {})};
+      if(snap.kind === "status") entry.status = item.prev || "";
+      else entry.tags = cleanTags(item.prev || []);
+      if(entry.status || entry.note || (entry.tags || []).length) personal[k] = entry;
+      else delete personal[k];
+      if(r.full_name !== k) delete personal[r.full_name];
+      touched.push(r);
+    }
+    if(!touched.length){ renderBulkbar(); return toast("Those projects are no longer in the catalog."); }
+    store("starbox.personal", JSON.stringify(personal));
+    toast((snap.kind === "status" ? "Restored the previous status on " : "Restored the previous tags on ") +
+      touched.length + " project" + (touched.length === 1 ? "" : "s") + ".", true);
+    refreshCards(touched, snap.kind === "status" ? "status" : "tag");
+  }
+  renderBulkbar();
 }
 $("selectBtn").onclick = () => setSelecting(!selecting);
 window.addEventListener("resize", () => {
@@ -2830,6 +3157,70 @@ function compileQuery(query){
     return term;
   });
 }
+// Search highlights: plain words and quoted phrases only, never negated
+// terms. One cached regex per query, longest term first, matching spaces,
+// hyphens, and underscores like the haystack does. Query text never enters
+// HTML: only fixed <mark> tags wrap escaped text.
+let hlCacheKey = null, hlCache = {re: null, terms: []};
+function hlState(){
+  const raw = $("search").value.trim().toLowerCase();
+  if(raw === hlCacheKey) return hlCache;
+  hlCacheKey = raw;
+  const seen = new Set();
+  for(const term of compileQuery(raw)){
+    if(term.kind !== "text" && term.kind !== "phrase") continue;
+    if(term.neg || (term.kind === "phrase" && !term.nonEmpty)) continue;
+    const t = (term.text || "").trim();
+    if(!t || seen.has(t)) continue;
+    seen.add(t);
+  }
+  const terms = [...seen].sort((a,b) => b.length - a.length);
+  let re = null;
+  if(terms.length){
+    const pat = terms.map(p => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      .replace(/ /g, "[-_ ]")).join("|");
+    try{ re = new RegExp(pat, "gi"); }catch(e){ re = null; }
+  }
+  hlCache = {re, terms};
+  return hlCache;
+}
+function hl(raw){
+  const text = raw == null ? "" : String(raw);
+  const re = hlState().re;
+  if(!re || !text) return esc(text);
+  let out = "", last = 0, m;
+  re.lastIndex = 0;
+  while((m = re.exec(text))){
+    if(!m[0]){ re.lastIndex++; continue; }
+    if(m.index > last) out += esc(text.slice(last, m.index));
+    out += "<mark>" + esc(m[0]) + "</mark>";
+    last = m.index + m[0].length;
+  }
+  return out + esc(text.slice(last));
+}
+function matchWhy(r){
+  const terms = hlState().terms;
+  if(!terms.length) return "";
+  const pers = persOf(r);
+  const norm = s => String(s || "").toLowerCase().replace(/[-_]/g, " ");
+  const hit = s => {
+    const f = norm(s);
+    return terms.some(t => f.includes(t));
+  };
+  const where = [];
+  const name = norm(r.name), owner = norm(r.owner), full = norm(r.full_name);
+  // Name and owner are highlighted separately; explain a match that spans
+  // the slash instead (for example "acme/alpha"). Description is clamped,
+  // so name it as the reason even when the mark sits past the visible lines.
+  if(terms.some(t => full.includes(t) && !name.includes(t) && !owner.includes(t)))
+    where.push("name");
+  if(hit(r.description)) where.push("description");
+  if(hit(pers.note)) where.push("note");
+  if(hit((pers.tags || []).join(" "))) where.push("tag");
+  if(hit(catOf(r))) where.push("category");
+  if(hit(r.topics.join(" "))) where.push("topic");
+  return where.length ? '<div class="matchwhy">Match in ' + where.join(" · ") + "</div>" : "";
+}
 function matchesQuery(r, query){ return matchesTerms(r, compileQuery(query)); }
 function matchesTerms(r, terms, pers){
   pers = pers || persOf(r);
@@ -2852,7 +3243,7 @@ function matchTerm(r, pers, term){
     }
     case "topic": return r.topics.some(x => x.toLowerCase() === term.v);
     case "status": return pers.status === term.v;
-    case "tag": return (pers.tags || []).some(x => x.toLowerCase() === term.v);
+    case "tag": return (pers.tags || []).some(x => normTag(x) === normTag(term.v));
     case "health": return healthOf(r) === term.v;
     case "stars": {
       const n = term.num;
@@ -2870,7 +3261,7 @@ function matchTerm(r, pers, term){
     case "license": return (r.license || "").toLowerCase() === term.v;
     case "is": return term.v === "archived" ? r.archived : term.v === "fork" ? r.fork :
       term.v === "self-hosted" || term.v === "selfhosted" ? isSelfHosted(r) :
-      term.v === "uncertain" ? (!!r.near_category && catOf(r) === r.category) : false;
+      term.v === "uncertain" ? isUncertain(r) : false;
     case "has": case "no": {
       const has = term.v === "note" ? !!pers.note :
         term.v === "status" ? !!pers.status :
@@ -3035,6 +3426,151 @@ function refocusTriageCard(){
 }
 $("triageBtn").onclick = openTriage;
 
+// ---------- Fix Categories review queue ----------
+let catQueue = [], catIdx = 0, catDecisions = new Map(), catTouched = [];
+function resetCatReview(){ catQueue = []; catIdx = 0; catDecisions = new Map(); catTouched = []; }
+// Close an open review when the catalog is replaced or reloaded.
+function dismissCatReview(){
+  if(activeModal && activeModal.el === $("catReview")){
+    closeModal($("catReview"), {restore: false});
+    resetCatReview();
+    const btn = $("catReviewBtn");
+    if(btn && !btn.disabled) btn.focus({preventScroll: true});
+  }
+}
+function catCounts(){
+  let kept = 0, changed = 0;
+  for(const v of catDecisions.values()) v === "kept" ? kept++ : changed++;
+  return {kept, changed};
+}
+function renderCatReviewBadge(){
+  const n = uncertainRepos().length;
+  const badge = $("catReviewCount"), btn = $("catReviewBtn");
+  if(badge){ badge.textContent = n ? String(n) : ""; badge.hidden = !n; }
+  if(btn) btn.title = n
+    ? "Review " + n + " close category call" + (n === 1 ? "" : "s") + " (c)"
+    : "Review close category calls (c)";
+}
+function openCatReview(){
+  resetCatReview();
+  catQueue = uncertainRepos().sort((a,b) =>
+    (b.stars - a.stars) || a.full_name.localeCompare(b.full_name));
+  if(!catQueue.length)
+    return toast(repos.length ? "No uncertain categories to review." : "Load some projects first.", !!repos.length);
+  renderCatReview();
+  // Opened by shortcut or desktop menu with no focused control: return focus
+  // to the toolbar button when the review closes.
+  const a = document.activeElement;
+  if(!a || a === document.body || a === document.documentElement)
+    $("catReviewBtn").focus({preventScroll: true});
+  openModal($("catReview"), "Fix categories", {focus: ".triage-card"});
+}
+function closeCatReview(){
+  closeModal($("catReview"));
+  if(catTouched.length) refreshCards(catTouched, "cat");
+  const n = catDecisions.size;
+  if(n){
+    const {kept, changed} = catCounts();
+    toast("Reviewed " + n + " project" + (n === 1 ? "" : "s") + ": " +
+      kept + " kept, " + changed + " changed.", true);
+  }
+}
+function catSkip(){
+  if(catIdx >= catQueue.length) return;
+  catIdx++; renderCatReview();
+}
+function catBack(){
+  if(catIdx <= 0) return;
+  catIdx--; renderCatReview();
+}
+function reviewSet(value){
+  const r = catQueue[catIdx];
+  if(!r || !value) return;
+  // Re-find in the live catalog so a replaced project never gets an orphan override.
+  const cur = repos.find(x => x.full_name === r.full_name);
+  if(cur){
+    setCategoryOverride(cur, value);
+    catDecisions.set(r.full_name, value === cur.category ? "kept" : "changed");
+    if(!catTouched.includes(cur)) catTouched.push(cur);
+    refreshCards([cur], "cat");
+  }
+  catIdx++; renderCatReview();
+}
+function renderCatReview(){
+  const box = $("catReview");
+  const total = catQueue.length;
+  if(catIdx >= total){
+    const {kept, changed} = catCounts();
+    const reviewed = catDecisions.size, skipped = total - reviewed;
+    box.innerHTML = '<div class="triage-card" tabindex="-1">' +
+      '<div class="triage-head"><h2>Category review complete</h2>' +
+      '<button class="btn ghost small" id="crCloseTop" type="button">Close</button></div>' +
+      '<div class="progress"><i style="transform:scaleX(1)"></i></div>' +
+      '<p class="desc-full">You reviewed ' + reviewed + " of " + total +
+        " close call" + (total === 1 ? "" : "s") +
+        (reviewed ? " — " + kept + " kept, " + changed + " changed." : ".") +
+        (skipped ? " " + skipped + " skipped — " + (skipped === 1 ? "it" : "they") +
+          " will be back next time." : "") + "</p>" +
+      '<div class="actions"><button class="btn" id="crDone" type="button">Done</button></div></div>';
+    $("crDone").onclick = closeCatReview;
+    $("crCloseTop").onclick = closeCatReview;
+    refocusCatCard();
+    return;
+  }
+  const r = catQueue[catIdx], health = healthOf(r);
+  const auto = r.category, near = r.near_category;
+  const others = allCats().filter(c => c !== auto);
+  box.innerHTML = '<div class="triage-card" tabindex="-1">' +
+    '<div class="triage-head"><div class="sub mono">' + (catIdx + 1) + " of " + total +
+      " uncertain</div>" +
+      '<button class="btn ghost small" id="crCloseTop" type="button">Close</button></div>' +
+    '<div class="progress"><i style="transform:scaleX(' + (catIdx / total) + ')"></i></div>' +
+    "<h2>" + esc(r.name) + "</h2>" +
+    '<div class="sub">' + esc(r.full_name) + " · " + ICON_STAR + " " + fmt(r.stars) +
+      (r.language ? " · " + esc(r.language) : "") +
+      ' · <span class="health ' + health + '"><i></i>' + HEALTH_LABEL[health] + "</span>" +
+      (r.starred_at ? " · starred " + ago(r.starred_at) : "") + "</div>" +
+    '<p class="desc-full">' + esc(r.description || "No description on GitHub.") + "</p>" +
+    (r.topics.length ? '<div class="topics">' +
+      r.topics.slice(0,6).map(t => '<span class="topic" style="cursor:default">' + esc(t) + "</span>").join("") + "</div>" : "") +
+    '<div class="catcall">' +
+      '<div><span class="k">Auto</span><span class="v">' + esc(auto) + "</span></div>" +
+      '<div><span class="k">Close call</span><span class="v">' + esc(near) + "</span></div>" +
+    "</div>" +
+    '<div class="actions">' +
+      '<button class="btn" id="crKeep" type="button">Keep ' + esc(auto) + "</button>" +
+      '<button class="btn ghost" id="crUse" type="button">Use ' + esc(near) + "</button>" +
+      '<select id="crOther" aria-label="Choose another category">' +
+        '<option value="" selected disabled>Choose another…</option>' +
+        others.map(c => '<option value="' + esc(c) + '">' + esc(c) + "</option>").join("") +
+      "</select>" +
+    "</div>" +
+    '<div class="actions">' +
+      '<button class="btn ghost" id="crBack" type="button"' + (catIdx ? "" : " disabled") + ">Back</button>" +
+      '<button class="btn ghost" id="crSkip" type="button">Skip</button>' +
+      '<button class="btn ghost" id="crDetails" type="button">Details</button>' +
+      '<button class="btn ghost" id="crExit" type="button">Exit</button>' +
+    "</div>" +
+    '<div class="keys"><b>1</b> keep · <b>2</b> use suggestion · <b>→</b>/<b>space</b> skip · <b>←</b> back · <b>esc</b> exit</div>' +
+  "</div>";
+  $("crKeep").onclick = () => reviewSet(r.category);
+  $("crUse").onclick = () => reviewSet(r.near_category);
+  $("crOther").onchange = e => { if(e.target.value) reviewSet(e.target.value); };
+  $("crBack").onclick = catBack;
+  $("crSkip").onclick = catSkip;
+  $("crExit").onclick = closeCatReview;
+  $("crCloseTop").onclick = closeCatReview;
+  $("crDetails").onclick = () => { closeCatReview(); openDrawer(r.full_name); };
+  refocusCatCard();
+}
+function refocusCatCard(){
+  if(activeModal && activeModal.el === $("catReview")){
+    const card = $("catReview").querySelector(".triage-card");
+    if(card) card.focus({preventScroll: true});
+  }
+}
+$("catReviewBtn").onclick = openCatReview;
+
 // ---------- Search operators / shortcuts sheet ----------
 function insertSearchExample(term){
   const op = term.match(/^-?([a-z]+):/);
@@ -3066,7 +3602,7 @@ function openHelp(){
     ["updated:<90d", "Pushed within 90 days — updated:>365d for stale"],
     ["starred:<30d", "Starred within 30 days"],
     ['"self hosted"', "Quoted phrase matches literally"],
-    ["is:self-hosted", "Also is:archived, is:fork, is:uncertain (close category call)"],
+    ["is:self-hosted", "Also is:archived, is:fork, is:uncertain (no category decision yet)"],
     ["has:note", "Has a note — also tag, status, license, homepage"],
     ["no:status", "Missing a status — same fields as has:"],
     ["-word", "Exclude a plain word"],
@@ -3084,7 +3620,7 @@ function openHelp(){
       "</span></div>").join("") +
     "<h3>Keyboard Shortcuts</h3>" +
     '<div class="keys" style="margin-top:0;line-height:24px">' +
-    "<b>/</b> search · <b>?</b> this sheet · <b>t</b> triage · " +
+    "<b>/</b> search · <b>?</b> this sheet · <b>t</b> triage · <b>c</b> fix categories · " +
     "<b>esc</b> close / exit select mode<br>" +
     "<b>⌘/Ctrl+F</b> search · <b>⌘/Ctrl+T</b> triage · " +
     "<b>⌘/Ctrl+R</b> refresh stars<br>" +
@@ -3093,6 +3629,8 @@ function openHelp(){
     "<b>⇧⌘/Ctrl+S</b> select mode · <b>⇧⌘/Ctrl+I</b> import<br>" +
     "Triage: <b>1</b>–<b>4</b> status · <b>→</b>/<b>space</b> skip · " +
     "<b>←</b> back<br>" +
+    "Fix Categories: <b>1</b> keep · <b>2</b> use suggestion · " +
+    "<b>→</b>/<b>space</b> skip · <b>←</b> back<br>" +
     "Shift-click cards to select a range. Paste a GitHub URL anywhere " +
     "to quick-add that repo.</div></div>";
   $("helpClose").onclick = closeHelp;
@@ -3686,6 +4224,7 @@ function menuAction(action){
   switch(action){
     case "search": $("search").focus(); $("search").select(); break;
     case "triage": openTriage(); break;
+    case "fix-categories": openCatReview(); break;
     case "select": setSelecting(!selecting); break;
     case "grid": setView("grid"); break;
     case "list": setView("list"); break;
@@ -3710,10 +4249,24 @@ document.addEventListener("keydown", e => {
 });
 document.addEventListener("keydown", e => {
   const triageOpen = $("triage").classList.contains("on");
+  const reviewOpen = $("catReview").classList.contains("on");
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+  const controlFocused = document.activeElement && document.activeElement.closest &&
+    document.activeElement.closest("button,a,input,select,textarea");
+  if(reviewOpen){
+    if(e.metaKey || e.ctrlKey || e.altKey) return;
+    // Leave native keys (including Escape) alone while a form control has focus.
+    const el = document.activeElement;
+    if(el && el.closest && el.closest("input,select,textarea")) return;
+    if(e.key === "Escape"){ closeCatReview(); return; }
+    const r = catQueue[catIdx];
+    if(e.key === "1" && r) reviewSet(r.category);
+    else if(e.key === "2" && r) reviewSet(r.near_category);
+    else if(e.key === "ArrowRight" || (e.key === " " && !controlFocused)){ e.preventDefault(); catSkip(); }
+    else if(e.key === "ArrowLeft") catBack();
+    return;
+  }
   if(triageOpen){
-    const controlFocused = document.activeElement && document.activeElement.closest &&
-      document.activeElement.closest("button,a,input,select,textarea");
     if(e.key === "Escape") closeTriage();
     else if(["1","2","3","4"].includes(e.key)) triageSet(Object.keys(STATUSES)[Number(e.key) - 1]);
     else if(e.key === "ArrowRight" || (e.key === " " && !controlFocused)){ e.preventDefault(); triageIdx++; renderTriage(); }
@@ -3724,6 +4277,7 @@ document.addEventListener("keydown", e => {
   if(e.metaKey || e.ctrlKey || e.altKey) return;
   if(e.key === "?"){ e.preventDefault(); openHelp(); }
   else if(e.key === "t") openTriage();
+  else if(e.key === "c") openCatReview();
   else if(e.key === "/"){ e.preventDefault(); $("search").focus(); }
 });
 
@@ -3758,6 +4312,7 @@ async function quickAdd(ref){
 }
 document.addEventListener("paste", e => {
   if(/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
+  if(activeModal) return;
   const text = (e.clipboardData || window.clipboardData).getData("text").trim();
   if(/^(https?:\/\/)?(www\.)?github\.com\/[\w.-]+\/[\w.-]+/.test(text) ||
      /^[\w.-]+\/[\w.-]+$/.test(text)){

@@ -86,7 +86,9 @@ token in the UI there instead of using `GITHUB_TOKEN` /
 
 - **Auto-categorization** with per-card override (with Undo) and custom
   categories. Borderline calls show a "near X" badge; `is:uncertain` finds
-  them all.
+  calls with no category decision yet. **Fix Categories** (`c`) reviews them
+  one by one: keep the auto category, switch to the close call, or choose
+  another category (custom ones included).
 - **Saved collections** — pin any search in the sidebar with a live count.
 - **Auto-refresh** — catalogs older than 24h refresh quietly on open.
 

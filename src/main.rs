@@ -3157,22 +3157,33 @@ fn personal_for<'a>(state: &'a Value, repo: &Value) -> Option<&'a Value> {
     personal.get(full)
 }
 
+/// Borrowed manual category override: non-empty string under the stable id,
+/// then the legacy full-name key. Empty or malformed values are ignored.
+fn override_for<'a>(state: &'a Value, repo: &'a Value) -> Option<&'a str> {
+    let overrides = state.get("overrides")?;
+    let id = repo.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+    if id > 0 {
+        if let Some(c) = overrides.get(id.to_string()).and_then(|v| v.as_str()) {
+            if !c.is_empty() {
+                return Some(c);
+            }
+        }
+    }
+    let full = repo.get("full_name").and_then(|v| v.as_str()).unwrap_or("");
+    overrides.get(full).and_then(|v| v.as_str()).filter(|c| !c.is_empty())
+}
+
 /// Borrowed effective category: manual override (id, then legacy name),
 /// else the auto-category stored on the repo.
 fn category_for<'a>(state: &'a Value, repo: &'a Value) -> &'a str {
-    if let Some(overrides) = state.get("overrides") {
-        let id = repo.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
-        if id > 0 {
-            if let Some(c) = overrides.get(id.to_string()).and_then(|v| v.as_str()) {
-                return c;
-            }
-        }
-        let full = repo.get("full_name").and_then(|v| v.as_str()).unwrap_or("");
-        if let Some(c) = overrides.get(full).and_then(|v| v.as_str()) {
-            return c;
-        }
-    }
-    repo.get("category").and_then(|v| v.as_str()).unwrap_or("Other")
+    override_for(state, repo)
+        .unwrap_or_else(|| repo.get("category").and_then(|v| v.as_str()).unwrap_or("Other"))
+}
+
+/// Any stored override confirms a category choice, even one equal to the auto
+/// category. Mirrors the UI's hasOverride().
+fn has_override(state: &Value, repo: &Value) -> bool {
+    override_for(state, repo).is_some()
 }
 
 fn health_of(repo: &Value) -> &'static str {
@@ -3275,6 +3286,16 @@ fn date_op_matches(date_str: &str, v: &str) -> bool {
     }
 }
 
+/// Tag comparison ignores case and treats spaces, hyphens, and underscores
+/// as the same separator, matching the UI's tag search and chip links.
+fn norm_tag(t: &str) -> String {
+    t.trim().to_lowercase()
+        .split(|c: char| c == '-' || c == '_' || c.is_whitespace())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn repo_matches(state: &Value, repo: &Value, query: &str) -> bool {
     let pers = personal_for(state, repo);
     let pers_str = |k: &str| pers.and_then(|p| p.get(k)).and_then(|v| v.as_str()).unwrap_or("");
@@ -3321,7 +3342,7 @@ fn repo_matches(state: &Value, repo: &Value, query: &str) -> bool {
                         .map(|s| s.to_lowercase()) == Some(v.to_string())))
                     .unwrap_or(false),
                 "status" => pers_str("status") == v,
-                "tag" => pers_tags.iter().any(|t| t == v),
+                "tag" => pers_tags.iter().any(|t| norm_tag(t) == norm_tag(v)),
                 "health" => health_of(repo) == v,
                 "owner" => get("full_name").split('/').next().unwrap_or("") == v,
                 "license" => get("license") == v,
@@ -3342,11 +3363,12 @@ fn repo_matches(state: &Value, repo: &Value, query: &str) -> bool {
                             || get("description").contains("homelab")
                     }
                     "uncertain" => {
-                        // Close auto-categorization with no manual override.
-                        let overridden = category_for(state, repo)
-                            != repo.get("category").and_then(|c| c.as_str()).unwrap_or("");
-                        !overridden && repo.get("near_category")
-                            .and_then(|c| c.as_str()).map(|c| !c.is_empty()).unwrap_or(false)
+                        // Close auto-categorization with no manual decision yet.
+                        // Any stored override (even equal to the auto category)
+                        // confirms it; a near category equal to auto is no close call.
+                        let near = repo.get("near_category").and_then(|c| c.as_str()).unwrap_or("");
+                        let auto = repo.get("category").and_then(|c| c.as_str()).unwrap_or("");
+                        !has_override(state, repo) && !near.is_empty() && near != auto
                     }
                     _ => false,
                 },
@@ -4005,6 +4027,18 @@ mod tests {
         assert!(m(0, "topic:kernel") && m(0, "topic:KERNEL"));
         assert!(m(0, "homelab") && !m(1, "homelab"));
         assert!(m(0, "is:self-hosted") && m(0, "-cat:games") && !m(0, "-has:note"));
+        // tag: ignores case and treats spaces, hyphens, and underscores alike.
+        let tag_state = json!({
+            "repos": [{"id": 7, "full_name": "a/b", "category": "Other",
+                       "topics": [], "stars": 1}],
+            "personal": {"7": {"tags": ["try on mac", "Self_Hosted"]}},
+            "overrides": {}
+        });
+        let tag_repos = state_repos(&tag_state);
+        let tm = |q: &str| repo_matches(&tag_state, &tag_repos[0], q);
+        assert!(tm("tag:try-on-mac") && tm("tag:TRY_ON_MAC") && tm("tag:self-hosted"));
+        assert!(!tm("tag:other"));
+        assert_eq!(norm_tag("  Try-On_Mac "), "try on mac");
     }
 
     #[test]
@@ -4150,6 +4184,22 @@ mod tests {
         let repos = state_repos(&state).to_vec();
         assert!(repo_matches(&state, &repos[0], "is:uncertain"));
         state["overrides"]["42"] = json!("Games");
+        assert!(!repo_matches(&state, &repos[0], "is:uncertain"));
+        // Any stored override confirms a close call, even the auto category.
+        state["overrides"]["42"] = json!("Dev Tools");
+        assert!(!repo_matches(&state, &repos[0], "is:uncertain"));
+        // Empty overrides are ignored; an empty id value falls through to the
+        // legacy full-name key instead of masking it.
+        state["overrides"]["42"] = json!("");
+        assert!(repo_matches(&state, &repos[0], "is:uncertain"));
+        assert_eq!(category_for(&state, &repos[0]), "Dev Tools");
+        state["overrides"]["Torvalds/Linux"] = json!("Games");
+        assert!(!repo_matches(&state, &repos[0], "is:uncertain"));
+        assert_eq!(category_for(&state, &repos[0]), "Games");
+        // A near category equal to the auto category is not a close call.
+        state["overrides"] = json!({});
+        state["repos"][0]["near_category"] = json!("Dev Tools");
+        let repos = state_repos(&state).to_vec();
         assert!(!repo_matches(&state, &repos[0], "is:uncertain"));
     }
 
