@@ -980,14 +980,15 @@ const SYNC_KEYS = new Set(["starbox.repos","starbox.source","starbox.overrides",
 let sourceKind = localStorage.getItem("starbox.sourceKind") || "";
 let syncTimer = null, adoptingServerState = false, cacheWritesOk = true;
 // Search text and collection counts depend on the catalog and the personal
-// layer; any save of those keys drops both caches.
+// layer; any save of those keys, or a direct load at startup, drops both.
 const DATA_KEYS = new Set(["starbox.repos","starbox.overrides","starbox.personal","starbox.customCats"]);
 let hayCache = new WeakMap(), countCache = new Map(), countDay = 0;
+function dropDataCaches(){ hayCache = new WeakMap(); countCache = new Map(); }
 function store(key, value){
   let ok = true;
   try{ localStorage.setItem(key, value); }
   catch(e){ ok = false; }
-  if(DATA_KEYS.has(key)){ hayCache = new WeakMap(); countCache = new Map(); }
+  if(DATA_KEYS.has(key)) dropDataCaches();
   if(!ok && SYNC_KEYS.has(key)) cacheWritesOk = false;
   if(SYNC_KEYS.has(key) && !adoptingServerState){ markDirty(); scheduleSync(); }
   if(!ok && key !== "starbox.repos")
@@ -4726,6 +4727,9 @@ try{
   personal = normalizePersonal(personal);
   source = localStorage.getItem("starbox.source") || "";
   if(migrateKeys()) markDirty();
+  // Counts were cached while repos was still empty; drop them so the first
+  // render after hydration counts the loaded catalog and notes.
+  dropDataCaches();
 }finally{ adoptingServerState = false; }
 window.addEventListener("storage", e => {
   // Another tab edited: adopt its state instead of clobbering it.
