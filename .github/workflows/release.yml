@@ -145,9 +145,57 @@ jobs:
           path: release/*
           if-no-files-found: error
 
+  linux-arm64:
+    name: Build Linux arm64 packages
+    needs: preflight
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            build-essential \
+            curl wget file patchelf libfuse2
+
+      - name: Build Linux packages
+        run: ./build-desktop.sh
+
+      - name: Collect release files
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          bundle="desktop/src-tauri/target/release/bundle"
+          debs=("$bundle"/deb/*.deb)
+          appimages=("$bundle"/appimage/*.AppImage)
+          if [ "${#debs[@]}" -ne 1 ] || [ ! -f "${debs[0]}" ]; then
+            echo "Expected one .deb in $bundle/deb." >&2
+            exit 1
+          fi
+          if [ "${#appimages[@]}" -ne 1 ] || [ ! -f "${appimages[0]}" ]; then
+            echo "Expected one AppImage in $bundle/appimage." >&2
+            exit 1
+          fi
+          mkdir -p release
+          cp "${debs[0]}" "release/StarBox_${version}_arm64.deb"
+          cp "${appimages[0]}" "release/StarBox_${version}_arm64.AppImage"
+
+      - name: Upload release files
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-linux-arm64
+          path: release/*
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub release
-    needs: [macos, windows, linux]
+    needs: [macos, windows, linux, linux-arm64]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -169,6 +217,8 @@ jobs:
             "StarBox_${version}_x64-setup.exe"
             "StarBox_${version}_amd64.deb"
             "StarBox_${version}_amd64.AppImage"
+            "StarBox_${version}_arm64.deb"
+            "StarBox_${version}_arm64.AppImage"
           )
           for file in "${files[@]}"; do
             if [ ! -f "release/$file" ]; then
