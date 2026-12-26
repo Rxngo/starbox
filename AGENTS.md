@@ -12,8 +12,10 @@ No account, no telemetry, no cloud. State lives in `~/.starbox/state.json`.
 ## Installing for a user
 
 If a user asks you to install StarBox, follow `INSTALL.md` — in particular,
-**ask whether they want the standalone desktop app or the browser version**
-before building anything, and don't install toolchains without their OK.
+**ask whether they want a prebuilt release, the desktop app, or the browser
+version** before installing or building anything. Once they choose, install
+the tools the chosen option needs without asking again, and report what you
+installed.
 
 ## Layout
 

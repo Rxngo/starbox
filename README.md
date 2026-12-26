@@ -57,7 +57,8 @@ and Linux packages and publishes them with `SHA256SUMS.txt`.
 ## Run it
 
 > **Installing with an AI agent?** Follow [INSTALL.md](INSTALL.md). It asks
-> whether you want the standalone desktop app or the browser version first.
+> whether you want a prebuilt release, the desktop app from source, or the
+> browser version from source first.
 
 ```bash
 ./build-desktop.sh   # desktop app (macOS, Linux, or Windows); output goes to desktop/src-tauri/target/release/bundle/
