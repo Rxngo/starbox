@@ -1,208 +1,220 @@
 # StarBox
 
-StarBox is a local catalog for your GitHub stars. It pulls the projects you
-starred, adds details such as description, stars, language, topics, license,
-and health, and sorts them by purpose. Run it as a desktop app or in your
-browser.
+StarBox is a local catalog for your GitHub stars. It loads the repositories
+you starred, fills in details such as description, stars, language, topics,
+license, and health, sorts each project into a category by purpose, and
+gives you one place to triage, search, and keep notes on them. Run it as a
+desktop app or in your browser.
 
-StarBox sorts projects into these categories: AI & ML, Emulation, Games,
-Dev Tools, Web & Frontend, Mobile, Security, Data & Databases, Media & Design,
-System & OS, Automation, Productivity, Communication, Finance & Business,
-Learning & Lists, and Other. You can also add your own categories.
-
-StarBox runs on your machine and needs no account. Your catalog, notes, tags,
-and statuses live in `~/.starbox/state.json`, a file you own.
-
-[Download](#download) | [Run it](#run-it) | [Fill it](#fill-it) | [What it does](#what-it-does) | [Rate limits and tokens](#rate-limits-and-tokens) | [How it works](#how-it-works) | [Changelog](CHANGELOG.md)
-
-![StarBox catalog view with categorized GitHub stars](preview.png)
+![StarBox catalog view with categorized GitHub stars](docs/screenshots/preview.png)
 
 *Catalog view with a sample library.*
 
-![StarBox triage queue](preview-triage.png)
+## Why StarBox
 
-*Triage view for the same sample library.*
+- **Local first.** One Rust binary serves the UI and keeps your catalog in
+  `~/.starbox/state.json`, a JSON file you own. There is no account, no
+  hosted backend, and no sync service.
+- **Organized by purpose.** Keyword rules sort projects into 15 categories
+  plus **Other**, mark close calls for review, and let you override any
+  category or add your own.
+- **Made for triage.** Keyboard triage, bulk edits, a Changes inbox for new
+  releases, notes and tags, a detail inspector, and GitHub Lists write-back.
+- **Small and scriptable.** Four direct dependencies (`tiny_http`, `ureq`,
+  `serde`, `serde_json`) plus Tauri for the desktop shell. No Node, database,
+  async runtime, or frontend build step. The same state is readable from the
+  CLI and an MCP server.
 
-## Download
+**When something else fits better:** StarBox handles GitHub stars only,
+keeps state in one local file with no built-in sync, uses keyword rules
+rather than an AI model (so unusual projects can land in **Other** until you
+recategorize them), and ships builds that are not notarized (the macOS app
+is ad-hoc signed only) with no automatic updater.
 
-**Get the latest release from [GitHub Releases](../../releases/latest).**
+## Quick start
 
-- **macOS (Apple Silicon and Intel):** `StarBox_<version>_universal.dmg` and
-  `StarBox_<version>_universal.app.zip`. One universal disk image and a zipped
-  app.
-- **Windows (x64):** `StarBox_<version>_x64-setup.exe`, an NSIS installer.
-- **Linux (x64):** `StarBox_<version>_amd64.deb` and
-  `StarBox_<version>_amd64.AppImage`, a `.deb` package and a portable AppImage.
-- **Linux (arm64):** `StarBox_<version>_arm64.deb` and
-  `StarBox_<version>_arm64.AppImage`, a `.deb` package and a portable AppImage.
-- **Checksums:** `SHA256SUMS.txt` lists the SHA-256 hash for each release file.
-
-> **First launch on macOS:** The app is ad-hoc signed, but it is not signed
-> with an Apple Developer certificate and is not notarized. macOS blocks the
-> first launch. Right-click `StarBox.app` in Applications and choose **Open**.
-> On newer macOS versions, open **System Settings**, go to **Privacy &
-> Security**, and choose **Open Anyway**. You can also run
-> `xattr -dr com.apple.quarantine /Applications/StarBox.app` in Terminal.
-
-> **Windows and Linux:** The packages are not code signed. On Windows,
-> SmartScreen may warn on first launch: choose **More info**, then **Run
-> anyway**. On Linux, install the `.deb` with
-> `sudo apt install ./StarBox_*_amd64.deb`, or make the AppImage executable
-> and run it.
-
-Releases are built only when you start the **Release** workflow manually
-against a version tag such as `v2.21.0`. The tag must match the version in
-`Cargo.toml`, `desktop/src-tauri/Cargo.toml`, and
-`desktop/src-tauri/tauri.conf.json`. The workflow builds the macOS, Windows,
-and Linux packages and publishes them with `SHA256SUMS.txt`.
-
-## Run it
-
-> **Installing with an AI agent?** Follow [INSTALL.md](INSTALL.md). It asks
-> whether you want a prebuilt release, the desktop app from source, or the
-> browser version from source first.
+Download a prebuilt package for macOS, Windows, or Linux from
+[GitHub Releases](../../releases/latest): `.dmg`/`.app.zip`, `x64` NSIS
+`.exe`, `amd64`/`arm64` `.deb` and `.AppImage`, plus `SHA256SUMS.txt`. Or
+build from source with Rust from `rustup.rs` (the desktop build also needs
+`python3` and platform build tools):
 
 ```bash
-./build-desktop.sh   # desktop app (macOS, Linux, or Windows); output goes to desktop/src-tauri/target/release/bundle/
-cargo run --release  # browser UI; open the launch link it prints
-./build-macos.sh     # standalone binary; ./build-macos.sh universal builds Intel and ARM together
+cargo run --release    # browser UI: prints a launch link with a per-run token
+./build-desktop.sh     # desktop app: native window, no browser
+./build-macos.sh       # standalone binary; ./build-macos.sh universal builds both Mac chips
 ```
 
-The desktop app opens its own window and starts the same local server. The
-browser version prints a launch link for each run. That link contains a
-session token, and the local API rejects calls without the token. Open the
-link to connect the UI. Use `--port` or the `PORT` environment variable to
-change the port (default `7878`).
+Open the launch link the browser build prints. The server listens on
+`127.0.0.1` only, port `7878` by default, and the local API requires the
+token from that link. If `7878` is already in use, the browser build exits
+with a hint; choose another port with `cargo run --release -- --port 7879`,
+`PORT=7879 cargo run --release`, or `./target/release/starbox --port 7879`.
+The desktop app picks an OS-assigned port when `7878` is busy.
 
-You need Rust (install from `rustup.rs`) once. The desktop build also needs
-`python3`, the Tauri CLI v2 (installed automatically by `build-desktop.sh` on
-the first run), and platform build tools. See [INSTALL.md](INSTALL.md) for the
-full list: Xcode Command Line Tools on macOS, WebKitGTK 4.1 and related dev
-packages on Linux, and Git Bash plus Microsoft C++ Build Tools on Windows. On
-Windows, run `./build-desktop.sh` in Git Bash. To build a universal macOS
-desktop app, run `./build-desktop.sh universal-apple-darwin`.
+The packages are not notarized or signed with a developer certificate. On
+macOS, the app is ad-hoc signed only; right-click `StarBox.app` and choose
+**Open** on first launch. On Windows, choose **More info**, then **Run
+anyway** if SmartScreen warns. Linux steps and the full prerequisite list
+are in [INSTALL.md](docs/INSTALL.md).
 
-Both modes share the same server, UI, and state in `~/.starbox` (or in
-`STARBOX_DATA_DIR` if set). An app launched from Finder does not receive shell
-environment variables. To use a token there, paste it in the UI instead of
-setting `GITHUB_TOKEN` or `STARBOX_GITHUB_CLIENT_ID`.
+First run:
 
-## Fill it
-
-- **My Stars:** Enter your GitHub username. StarBox loads every project you
-  starred, up to 4,000, and records when you starred each one. No GitHub login
-  is needed.
-- **Paste List:** Paste one `owner/repo` or GitHub URL per line, up to 500
-  repos at a time.
-- **Quick add:** Paste a GitHub URL anywhere in the app to add that one
-  project.
+1. In **My Stars**, enter a GitHub username and choose **Load My Stars**.
+   StarBox loads up to 4,000 starred repositories and needs no GitHub login.
+2. Or paste one `owner/repo` or GitHub URL per line in **Paste List** (up to
+   500 repos; [repos.example.txt](repos.example.txt) has 20 to try), or
+   paste a GitHub URL anywhere in the app to quick-add one project.
+3. StarBox sorts each project by purpose. Open any card to set a status, add
+   tags, or write a note.
 
 ## What it does
 
 ### Organize
 
-- **Categories:** StarBox sorts each project by purpose. You can override the
-  category on any card, undo the change, or add custom categories. Close calls
-  show a "near X" badge, and `is:uncertain` finds projects with no category
-  decision yet. **Fix Categories** (`c`) opens a queue of close calls: keep
-  the automatic category, switch to the close call, or choose another
-  category, including custom ones.
-- **Collections:** Save the current search in the sidebar. Each collection
+- **Categories:** StarBox sorts each project into one of 15 categories plus
+  **Other**: AI & ML, Emulation, Games, Dev Tools, Web & Frontend, Mobile,
+  Security, Data & Databases, Media & Design, System & OS, Automation,
+  Productivity, Communication, Finance & Business, and Learning & Lists. You
+  can override the category on any card, undo the change, or add custom
+  categories.
+- **Close calls:** when the top two categories are within one point, the
+  card shows a "near X" badge, and `is:uncertain` finds close calls with no
+  manual decision yet. **Fix Categories** (`c`) opens a queue of them: keep
+  the automatic category, take the close call, or choose another category.
+- **Collections:** save the current search in the sidebar. Each collection
   shows a live count.
-- **Auto-refresh:** Star catalogs older than 24 hours refresh quietly when you
-  open the app.
+- **Health and refresh diff:** projects are **Active** (pushed within 180
+  days), **Quiet** (up to 2 years), **Stale** (older), or **Archived**. After
+  a refresh, StarBox shows what is new, gone, newly archived, or went stale.
+- **Auto-refresh:** star catalogs older than 24 hours refresh quietly when
+  you open the app.
 
 ### Triage and changes
 
-- **Triage** (`t`): A keyboard queue for the catalog. Keys `1` to `4` set Want
-  to Try, Using It, Reference, or Dead to Me. Arrow keys move through the
-  queue.
-- **Bulk actions:** Turn on Select mode and shift-click to select a range. Set
-  the category, status, or tags for all selected projects. Compare 2 to 4
-  projects side by side. Export the selection as Markdown, or unstar it on
-  GitHub.
-- **Health and refresh diff:** Projects show Active, Quiet, Stale, or Archived
-  based on their last push and archive state. After a refresh, StarBox shows
-  new, gone, newly archived, and stale projects.
-- **Changes inbox:** Shows new releases for Want to Try and Using It projects,
-  plus starred, archived, and stale events. An unread badge shows the count.
-  Release checks rotate through every Want to Try and Using It project, oldest
-  first, at most once per project every 24 hours, in groups of 40. Without a
-  token, checks stop after 50 per day. A fatal GitHub error pauses checks for
-  30 minutes. The Changes dialog shows check coverage.
+- **Triage (`t`):** a keyboard queue of projects with no status yet, newest
+  star first. Keys `1` to `4` set Want to Try, Using It, Reference, or Dead
+  to Me; arrow keys move through the queue.
+- **Bulk actions:** turn on **Select** and shift-click to select a range.
+  Set the category, status, or tags for all selected projects, compare 2 to 4
+  side by side, export the selection as Markdown, or unstar it on GitHub.
+- **Changes inbox:** shows new releases for Want to Try and Using It
+  projects, plus newly starred, archived, and stale events, with an unread
+  badge. Release checks rotate through every tracked project oldest first,
+  at most once per project every 24 hours, in groups of 40. Without a token,
+  checks stop after 50 per day. A fatal GitHub error pauses checks for 30
+  minutes. The Changes dialog shows check coverage.
+
+![StarBox triage queue](docs/screenshots/preview-triage.png)
+
+*Triage queue for the same sample library.*
+
+![StarBox Changes inbox with new release entries](docs/screenshots/preview-changes.png)
+
+*Changes inbox with new releases for tracked projects.*
 
 ### Search and inspect
 
-- **Search operators:** Use `lang:rust`, `cat:ai`, `topic:llm`,
-  `owner:torvalds`, `license:mit`, `status:want`, `tag:self-host`,
-  `health:active`, `stars:>1000`, `updated:<90d`, `starred:<30d`,
-  `is:self-hosted`, `is:uncertain`, `has:note`, and `no:tag`. Plain words and
-  quoted phrases work too. Prefix any term with `-` to negate it. Press `/` to
-  focus search and `?` to open the operator and shortcut sheet.
-- **Detail inspector:** Open a project to see a README excerpt, its latest
+- **Search:** plain words and quoted phrases match name, description,
+  topics, category, language, notes, and tags. Operators: `lang:rust`,
+  `cat:ai`, `topic:llm`, `owner:torvalds`, `license:mit`, `status:want`,
+  `tag:self-host`, `health:active`, `stars:>1000`, `updated:<90d`,
+  `starred:<30d`, `is:self-hosted`, `is:uncertain`, `is:archived`,
+  `is:fork`, `has:note`, and `no:tag`. Prefix any term with `-` to negate
+  it. Press `/` to focus search and `?` for the operator and shortcut sheet.
+- **Detail inspector:** open a project to see a README excerpt, its latest
   release, install commands with copy buttons, and your notes, tags, and
   status.
-- **Large catalogs:** More cards load as you scroll near the end of the grid.
-  **Show More** stays as a manual fallback.
-- **Views and filters:** Switch between grid and list views, sort the catalog,
-  and filter by language, health, or status.
+- **Views and filters:** switch between grid and list views, sort by stars,
+  recently starred, recently updated, or name, and filter by language,
+  health, or status.
+- **Large catalogs:** more cards load as you scroll near the end of the
+  grid. **Show More** stays as a manual fallback.
 
-### Export and sync
+![StarBox detail inspector with notes, README, and install commands](docs/screenshots/preview-detail.png)
 
-- **Export:** Save the catalog as JSON or as a Markdown awesome-list grouped by
-  category. JSON exports include the full catalog and your personal layer:
-  notes, tags, statuses, category overrides, custom categories, inbox, and
-  collections. Import a JSON export to load it again.
-- **Restore points:** StarBox saves a sanitized copy in `~/.starbox/backups/`
-  on the first change of each UTC day, using the previous good state. It also
-  saves one copy before each restore. It keeps the newest 14 copies, up to
-  64 MB. Open **Actions**, then **Restore Points...**, or use the CLI:
-  `starbox backups` or `starbox restore <name|latest>`. A restore checks the
-  name and file, moves the state version forward, keeps `.bak`, and works
-  even when `state.json` is corrupt or missing.
-- **GitHub write-back:** Sync Lists needs a token with the `user` scope.
-  Unstar and Undo need the `public_repo` scope. **Sync Lists** mirrors your
-  categories into private GitHub Lists. GitHub replaces each repo's list
-  membership, so a synced repo lands in exactly its category list. **Unstar**
-  removes stars on GitHub. **Undo** stars them again and puts them back in the
-  catalog with your notes and tags.
+*Detail inspector with status, tags, notes, README, and install commands.*
 
-### Automation
+![StarBox list view](docs/screenshots/preview-list.png)
 
-- **MCP server:** `starbox mcp` serves MCP over stdio. It provides these
-  tools: `search_stars`, `list_categories`, `get_project`, `catalog_stats`,
-  and `recent_changes`. For Claude Code, run
-  `claude mcp add starbox -- /path/to/starbox mcp`.
-- **CLI:** `starbox search <query>`, `starbox list` (options `--category X`,
-  `--status want`, `--limit N`), `starbox show <owner/repo>`,
-  `starbox categories`, `starbox stats`, `starbox changes`,
-  `starbox backups`, and `starbox restore <name|latest>` read the same state.
+*List view for the same sample library.*
 
-Personal data is keyed by GitHub's stable numeric repo ID, so notes and tags
-survive renames.
+### Export, backups, and GitHub
+
+- **Export and import:** save the catalog as JSON or as a Markdown
+  awesome-list grouped by category. JSON exports include the catalog and
+  your personal layer: notes, tags, statuses, category overrides, custom
+  categories, inbox, and collections. Import a JSON export to load it again.
+- **Restore points:** StarBox writes a sanitized copy of the previous good
+  state to `~/.starbox/backups/` on the first change of each UTC day, plus
+  one copy before each restore. It keeps the newest 14 copies, up to 64 MB.
+  Open **Actions > Restore Points...** or use `starbox backups` and
+  `starbox restore <name|latest>`. A restore validates the name and file,
+  moves the state version forward, keeps the `.bak` copy, and works when
+  `state.json` is corrupt or missing.
+- **GitHub write-back:** **Sync Lists** mirrors your categories into private
+  GitHub Lists; GitHub replaces each repo's list membership, so a synced
+  repo lands in exactly its category list. **Unstar** removes stars on
+  GitHub, and **Undo** stars them again with their notes and tags. Sync
+  Lists needs a token with the `user` scope; Unstar and Undo need
+  `public_repo`.
+
+### Updates
+
+**Actions > Updates...** shows the running version and checks GitHub
+Releases for a newer one. StarBox also runs one silent check at startup and
+shows a toast with a **Details** button when a newer release exists. Only a
+newer version tag counts as an update. The check reads the latest release
+of `Rxngo/starbox` through the GitHub API: without a saved token it works
+only once the repository is public, and in a private repository you need a
+GitHub token in the sidebar.
+
+## CLI and MCP
+
+The binary is `target/release/starbox` after `cargo build --release` (or
+`dist/starbox` after `./build-macos.sh universal`). Put it on your `PATH`,
+or replace `starbox` in the examples below with its path. These commands
+read the same `~/.starbox/state.json` (or `STARBOX_DATA_DIR`) as the app.
+
+```bash
+starbox search <query>       # same operators as the UI; prints up to 30 hits
+starbox list --category X --status want --limit N   # default limit 50
+starbox show <owner/repo>    # project details and your notes
+starbox categories           # category counts
+starbox stats                # project and triage counts
+starbox changes              # recent inbox entries
+starbox backups              # list restore points
+starbox restore <name|latest>
+starbox mcp                  # MCP server over stdio
+```
+
+`--status` accepts `want`, `using`, `reference`, `dead`, or `none`.
+
+The MCP server provides five tools: `search_stars`, `list_categories`,
+`get_project`, `catalog_stats`, and `recent_changes`. Point any MCP stdio
+client at `starbox mcp`.
 
 ## Rate limits and tokens
 
 - **No token:** 60 requests per hour per IP address. This is enough for a
   small catalog or a short list.
-- **With a token:** 5,000 requests per hour. A full load of 4,000 stars takes
-  40 requests. That leaves little room for release checks and pasted lists, so
-  use a token for a full catalog.
+- **With a token:** 5,000 requests per hour. A full load of 4,000 stars
+  takes 40 requests, so add a token before loading a large catalog.
 
-StarBox fetches pages four at a time to stay clear of GitHub burst limits. In
-the sidebar, open **GitHub Token** and click **Create a token on GitHub**.
-GitHub opens with the StarBox name filled in and the right boxes ticked:
-`user` for Sync Lists, and `public_repo` for Unstar and Undo. Untick both
-boxes if you only need the higher rate limit. Use a classic token, not a
-fine-grained token. StarBox checks the token when you paste it.
+In the sidebar, open **GitHub Token** and choose **Create a token on
+GitHub**. GitHub opens with the name StarBox and the `user` (Sync Lists) and
+`public_repo` (Unstar and Undo) boxes ticked; untick both if you only need
+the higher rate limit. Use a classic token, not a fine-grained token.
+StarBox checks the token when you paste it. A token can also come from the
+optional Connect GitHub flow (OAuth device flow; needs
+`STARBOX_GITHUB_CLIENT_ID` set to an OAuth app client ID with device flow
+enabled) or from the `GITHUB_TOKEN` environment variable.
 
-A token from the UI, the OAuth device flow, or the `GITHUB_TOKEN` environment
-variable raises the limit to 5,000 requests per hour. The optional Connect
-GitHub flow uses OAuth device flow and needs `STARBOX_GITHUB_CLIENT_ID` set to
-an OAuth app client ID with device flow enabled. Tokens stay on your machine
-and are sent only to `api.github.com`. The `GITHUB_TOKEN` environment variable
-is never used for write actions. ETag caching makes repeat refreshes cost few
-requests.
+Tokens stay on your machine and are sent only to `api.github.com`; the
+`GITHUB_TOKEN` environment variable is never used for write actions. StarBox
+fetches pages four at a time, and ETag caching makes repeat refreshes cheap.
+An app launched from Finder does not receive shell environment variables; to
+use a token there, paste it in the UI instead.
 
 ## How it works
 
@@ -212,22 +224,37 @@ src/lib.rs             exposes serve()/serve_with_ready() for the desktop shell
 static/index.html.tmpl the whole UI, embedded in the binary
 static/starbox.svg     the logo, embedded in the binary and served at /logo.svg
 desktop/               Tauri shell around the same server and UI
-.github/workflows/     manually started Release workflow (macOS, Windows, Linux)
+docs/                  install guide and README screenshots
+.github/workflows/     manually started Release workflow (macOS universal, Windows x64, Linux amd64 and arm64)
 build-desktop.sh       desktop build (macOS .app/.dmg, Linux .deb/.AppImage, Windows NSIS .exe)
 build-macos.sh         standalone binary (native or universal)
 ```
 
-Categorization is scored keyword matching in Rust. Topic hits score up to 3
-each (2 for a compound topic), name and owner hits score 2 at word boundaries,
-and description hits score 1. Topic points are capped at 6 per category.
-Stack and platform topics score less, so purpose beats implementation. See
-`RULES` in `src/main.rs`. Ties break by rule order, and a project with no
-strong match goes to **Other**.
+Categorization is scored keyword matching in Rust. An exact topic hit scores
+3 points (2 when the keyword is only part of a compound topic), name and
+owner hits score 2, and description hits score 1; topic points are capped at
+6 per category, and stack or platform topics score 1 so purpose beats
+implementation. Ties break by rule order, and a project that scores below 2
+goes to **Other**. See `RULES` in `src/main.rs`.
 
-Dependencies are small: `tiny_http`, `ureq`, `serde`, and `serde_json`, plus
-Tauri in `desktop/`. There is no async runtime, no database, and no frontend
-build step. The server binds `127.0.0.1` only. It checks the Host and Origin
-headers and requires the per-launch token for `/api/*`.
+The server binds `127.0.0.1` only. It checks the `Host` and `Origin` headers
+and requires the per-launch token for every `/api/*` call. State writes are
+atomic, keep a `.bak` copy, and quarantine a corrupt file. Dependencies are
+`tiny_http`, `ureq`, `serde`, and `serde_json`, plus Tauri in `desktop/`.
+There is no async runtime, no database, and no frontend build step.
+
+## Status
+
+StarBox is under active development at version 2.21.0; see
+[CHANGELOG.md](CHANGELOG.md) for recent changes. Release packages are built
+only when the **Release** workflow is started manually against a version tag
+such as `v2.21.0`. The tag must match the version in `Cargo.toml`,
+`desktop/src-tauri/Cargo.toml`, and `desktop/src-tauri/tauri.conf.json`.
+The workflow builds macOS, Windows, and Linux packages and publishes them
+with `SHA256SUMS.txt`. No GitHub Release has been published yet, and the
+repository is currently private. Builds are not notarized or signed with a
+developer certificate (the macOS app is ad-hoc signed only), and there is
+no automatic updater.
 
 ## License
 

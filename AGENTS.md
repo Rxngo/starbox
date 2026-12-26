@@ -11,7 +11,7 @@ No account, no telemetry, no cloud. State lives in `~/.starbox/state.json`.
 
 ## Installing for a user
 
-If a user asks you to install StarBox, follow `INSTALL.md` — in particular,
+If a user asks you to install StarBox, follow `docs/INSTALL.md` — in particular,
 **ask whether they want a prebuilt release, the desktop app, or the browser
 version** before installing or building anything. Once they choose, install
 the tools the chosen option needs without asking again, and report what you
@@ -27,6 +27,7 @@ src/lib.rs             exposes serve(port)/serve_with_ready() for the desktop sh
                        (includes main.rs verbatim — keep doc comments `//`, not `//!`)
 static/index.html.tmpl the entire UI (HTML/CSS/vanilla JS), embedded via include_str!
 desktop/               Tauri shell: native window around the same server + UI
+docs/                  INSTALL.md and README screenshots
 .github/workflows/     manually started release builds (macOS, Windows, Linux)
 build-desktop.sh       desktop build (.app/.dmg, .deb/.AppImage, NSIS .exe); generates the icon
 build-macos.sh         standalone binary (native or universal via lipo)
