@@ -1,72 +1,54 @@
-# Installing StarBox with an AI agent
+# Install StarBox
 
-StarBox's source is on GitHub. Clone the repository or use a local source
-folder you already have.
+StarBox has two versions: a standalone desktop app and a browser version. Build
+either one yourself, or give the prompt below to a coding agent.
 
-Paste the prompt below to your coding agent (Claude Code, Codex, Cursor, …),
-adjusting the path. It will ask which version you want, check prerequisites,
-build, and verify. It asks before installing a language toolchain; the
-desktop build script installs Tauri CLI v2 automatically on its first run.
+## With an AI agent
 
----
+Paste this prompt into your agent (Claude Code, Codex, Cursor, and others) and
+replace the path:
 
 ```text
-Install StarBox for me from the source at <path to starbox/ folder or git clone>.
+Install StarBox from the source at <path to starbox folder or git clone>.
 
-First, ask me which version I want — don't build anything until I answer:
-  1. Standalone desktop app (native window; macOS .app/.dmg, Linux .deb/.AppImage,
-     Windows .exe installer; no browser)
-  2. Browser version (single Rust binary; open the launch link it prints)
+First ask me which version I want. Do not build until I answer:
+  1. Desktop app (native window, no browser)
+  2. Browser version (single Rust binary, open the launch link it prints)
 
 Then:
-- Check prerequisites and report what's missing before installing anything:
-  Rust (rustup) for both versions; python3, Tauri CLI v2, and platform build
-  tools additionally for the desktop app (Xcode Command Line Tools on macOS;
+- Read AGENTS.md in the source folder and follow it.
+- Check prerequisites and report what is missing. Ask before installing
+  anything. Both versions need Rust from rustup.rs. The desktop app also
+  needs python3 and platform build tools: Xcode Command Line Tools on macOS;
   WebKitGTK 4.1 and related dev packages on Linux; Git Bash and Microsoft C++
-  Build Tools on Windows). build-desktop.sh installs Tauri CLI v2
-  automatically on the first desktop build if it is missing. Ask before
-  installing a toolchain.
-- Read AGENTS.md in the source folder and follow its invariants.
+  Build Tools on Windows. build-desktop.sh installs Tauri CLI v2 on the first
+  run.
 - Build my chosen version:
-    Desktop:  ./build-desktop.sh
-              (output: desktop/src-tauri/target/release/bundle/ — macOS:
-               macos/StarBox.app + dmg/; Linux: deb/ + appimage/; Windows: nsis/)
+    Desktop:  ./build-desktop.sh   (output: desktop/src-tauri/target/release/bundle/)
     Browser:  cargo build --release, then run ./target/release/starbox
-              (target\release\starbox.exe on Windows; not on PATH unless
-              I symlink it)
-- Verify it actually works: launch it and confirm the catalog UI loads.
-  For the browser version, open the launch link printed by the server; the
-  API requires that link's session token (a bare 7878 response could be
-  another process). Tell me exactly how to open it again later.
-- Notes to pass on: the desktop bundle is unsigned/unnotarized (fine for
-  self-built use; Gatekeeper will block a shared .dmg on another Mac), and
-  a Finder-launched .app inherits no shell env, so STARBOX_GITHUB_CLIENT_ID
-  / GITHUB_TOKEN only apply from a terminal launch. PORT applies only to
-  the browser version.
-- Optional, only if I ask: a GitHub token or OAuth app for higher API
-  limits. Never ask me to paste a token into chat; point me to the
-  in-app token field instead.
-- My data lives in ~/.starbox/state.json — don't touch or delete it.
+- Launch it and confirm the catalog UI loads. For the browser version, open
+  the launch link the server prints, then tell me how to open it again later.
+- Do not touch ~/.starbox/state.json. Never ask me to paste a token into
+  chat; point me to the GitHub Token field in the app instead.
 ```
 
----
+## Manual install
 
-## Manual install (no agent)
-
-Clone the repository (or use your local source folder), then:
+Clone the repository or use your local source folder. You need Rust from
+`rustup.rs`. For the desktop app, also install `python3` and the platform build
+tools listed above. Build on the OS that will run the app.
 
 ```bash
 cd starbox
 
-./build-desktop.sh        # standalone desktop app (macOS, Linux, or Windows)
-# → desktop/src-tauri/target/release/bundle/ (macOS: macos/StarBox.app + dmg/)
-# or
-cargo run --release       # browser version; open the launch link it prints
+./build-desktop.sh    # desktop app; output in desktop/src-tauri/target/release/bundle/
+cargo run --release   # browser version; open the launch link it prints
 ```
 
-Requires [Rust](https://rustup.rs). The desktop build also needs python3
-and platform build tools: Xcode Command Line Tools on macOS; WebKitGTK 4.1
-plus related dev packages on Linux; Git Bash and Microsoft C++ Build Tools
-on Windows. `build-desktop.sh` installs Tauri CLI v2 automatically if it is
-missing. The bundle is unsigned/unnotarized — build it on the OS that will
-run it.
+- For a universal macOS desktop build (Intel and Apple Silicon), run
+  `./build-desktop.sh universal-apple-darwin`.
+- The desktop bundle is not signed or notarized, so macOS blocks the first
+  launch. See [README.md](README.md#download) for the first-launch steps.
+- An app started from Finder does not receive shell environment variables.
+  Paste a token in the app instead of setting `GITHUB_TOKEN` or
+  `STARBOX_GITHUB_CLIENT_ID`. `PORT` applies only to the browser version.
