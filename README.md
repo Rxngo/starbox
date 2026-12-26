@@ -33,6 +33,8 @@ and statuses live in `~/.starbox/state.json`, a file you own.
 - **Windows (x64):** `StarBox_<version>_x64-setup.exe`, an NSIS installer.
 - **Linux (x64):** `StarBox_<version>_amd64.deb` and
   `StarBox_<version>_amd64.AppImage`, a `.deb` package and a portable AppImage.
+- **Linux (arm64):** `StarBox_<version>_arm64.deb` and
+  `StarBox_<version>_arm64.AppImage`, a `.deb` package and a portable AppImage.
 - **Checksums:** `SHA256SUMS.txt` lists the SHA-256 hash for each release file.
 
 > **First launch on macOS:** The app is ad-hoc signed, but it is not signed

@@ -3,7 +3,7 @@
 StarYard (now StarBox) was built Dec 19–20, 2026. The commit history starts
 at v2.3 and continues through v2.21; v1.0–v2.2 are summarized below.
 
-## Unreleased
+## 2.21.0
 
 ### Updates
 **Actions → Updates…** shows the running version and checks GitHub Releases
