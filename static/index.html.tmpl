@@ -327,6 +327,17 @@
     font-family:var(--mono);overflow-wrap:anywhere}
   .backup-row .btn{flex:none;padding:0 14px}
   .backup-note{color:var(--muted);font-size:12px;line-height:18px;margin-top:12px}
+  .updates-card{width:min(520px,100%)}
+  .updates-card h2{font-size:20px;line-height:24px}
+  .update-ver{font-family:var(--mono);font-size:12px;line-height:18px;color:var(--muted);margin:12px 0 0}
+  .update-status{color:var(--text);font-size:14px;line-height:20px;margin:10px 0 0}
+  .update-status.ok{color:var(--toast-ok-fg)}
+  .update-status.err{color:var(--danger)}
+  .update-meta{color:var(--muted);font-size:12px;line-height:18px;font-family:var(--mono);margin:6px 0 0}
+  .update-notes{margin:12px 0 0;padding:12px;max-height:220px;overflow-y:auto;background:var(--raised);
+    border:1px solid var(--line);border-radius:10px;color:var(--secondary);font-family:inherit;
+    font-size:13px;line-height:19px;white-space:pre-wrap;overflow-wrap:anywhere}
+  .update-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:16px}
   .inbox-row{display:flex;gap:10px;align-items:baseline;width:100%;text-align:left;
     background:none;border:0;border-bottom:1px solid var(--line);color:var(--text);
     padding:12px 8px;cursor:pointer;font-size:14px}
@@ -806,6 +817,7 @@
             <button type="button" role="menuitem" id="importBtn" title="Load a previously exported catalog">Import</button>
             <button type="button" role="menuitem" id="restoreBtn" title="View and restore saved copies of your catalog">Restore Points…</button>
             <button type="button" role="menuitem" id="renameTagBtn" title="Rename a tag on every project that has it">Rename Tag…</button>
+            <button type="button" role="menuitem" id="updateBtn" title="Check for a newer StarBox release">Updates…<span class="badge-count" id="updateBadge" hidden></span></button>
           </div>
         </div>
       </div>
@@ -864,6 +876,7 @@
 <div class="triage" id="themeDialog" role="dialog" aria-modal="true" aria-label="Theme"></div>
 <div class="triage" id="tagDialog" role="dialog" aria-modal="true" aria-label="Rename Tag"></div>
 <div class="triage" id="restoreDialog" role="dialog" aria-modal="true" aria-label="Restore Points"></div>
+<div class="triage" id="updateDialog" role="dialog" aria-modal="true" aria-label="Updates"></div>
 <div class="overlay" id="overlay"></div>
 <aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle" aria-hidden="true" inert></aside>
 <div class="toast" id="toast" role="status" aria-live="polite" title="Click to dismiss"></div>
@@ -2376,6 +2389,7 @@ document.addEventListener("keydown", e => {
   if(e.key !== "Escape") return;
   if(fileMenuOpen){ setFileMenu(false); $("fileMenuBtn").focus(); }
   else if($("restoreDialog").classList.contains("on")) closeRestoreDialog();
+  else if($("updateDialog").classList.contains("on")) closeUpdateDialog();
   else if($("tagDialog").classList.contains("on")) closeTagDialog();
   else if($("themeDialog").classList.contains("on")) closeThemeDialog();
   else if($("help").classList.contains("on")) closeHelp();
@@ -2630,6 +2644,131 @@ async function restoreBackup(item){
   }
 }
 $("restoreBtn").onclick = openRestoreDialog;
+
+// ---------- Updates ----------
+// Checks GitHub Releases through the local server. Startup runs one silent
+// check and shows a toast when a newer release exists; Actions → Updates…
+// runs the same check on demand and shows release notes and the release link.
+let updateInfo = null, updateBusy = false, updateToasted = "";
+function isUpdateDialogOpen(){
+  const box = $("updateDialog");
+  return !!box && box.classList.contains("on");
+}
+function renderUpdateBadge(){
+  const badge = $("updateBadge"), btn = $("updateBtn");
+  if(!badge || !btn) return;
+  if(updateInfo && updateInfo.update_available && updateInfo.latest){
+    badge.textContent = updateInfo.latest;
+    badge.hidden = false;
+    btn.title = "StarBox " + updateInfo.latest + " is available";
+  }else{
+    badge.hidden = true;
+    badge.textContent = "";
+    btn.title = "Check for a newer StarBox release";
+  }
+}
+function safeReleaseLink(url){
+  return typeof url === "string" && /^https:\/\/github\.com\//i.test(url) ? url : "";
+}
+async function requestUpdateInfo(){
+  const res = await apiFetch("/api/update", {headers: headers()});
+  let data = null;
+  try{ data = await res.json(); }catch(e){}
+  if(!res.ok || !data) throw new Error((data && data.error) || "Could not check for updates.");
+  return data;
+}
+function renderUpdateDialog(){
+  const body = $("updateBody");
+  if(!body) return;
+  const info = updateInfo;
+  body.innerHTML = "";
+  const add = (tag, cls, text) => {
+    const el = document.createElement(tag);
+    if(cls) el.className = cls;
+    if(text != null) el.textContent = text;
+    body.appendChild(el);
+    return el;
+  };
+  add("p", "update-ver", "Current version: StarBox " + ((info && info.current) || "…"));
+  const status = add("p", "update-status");
+  let link = "";
+  if(updateBusy && !info){
+    status.textContent = "Checking for updates…";
+  }else if(info && info.error){
+    status.classList.add("err");
+    status.setAttribute("role", "alert");
+    status.textContent = info.error;
+    link = safeReleaseLink(info.url);
+  }else if(info && info.update_available){
+    status.classList.add("ok");
+    status.textContent = "StarBox " + info.latest + " is available. You have " + info.current + ".";
+    if(info.published_at) add("p", "update-meta", "Published " + String(info.published_at).slice(0, 10));
+    if(info.notes) add("pre", "update-notes", info.notes);
+    link = safeReleaseLink(info.url);
+  }else if(info){
+    status.textContent = "StarBox " + info.current + " is the latest version.";
+    link = safeReleaseLink(info.url);
+  }else{
+    status.textContent = "Checking for updates…";
+  }
+  const actions = add("div", "update-actions");
+  if(link){
+    const a = document.createElement("a");
+    a.className = info && info.update_available ? "btn small" : "btn ghost small";
+    a.href = link;
+    a.target = "_blank";
+    a.rel = "noopener";
+    a.textContent = info && info.error ? "Open Releases" : (info && info.update_available ? "Open Release Page" : "Latest Release");
+    actions.appendChild(a);
+  }
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.id = "updateCheck";
+  btn.className = link ? "btn ghost small" : "btn small";
+  btn.textContent = updateBusy ? "Checking…" : (info ? "Check Again" : "Check Now");
+  btn.disabled = updateBusy;
+  btn.onclick = () => checkForUpdates({manual: true});
+  actions.appendChild(btn);
+}
+function openUpdateDialog(){
+  const box = $("updateDialog");
+  box.innerHTML = '<div class="triage-card updates-card" tabindex="-1">' +
+    '<div class="triage-head"><h2>Updates</h2>' +
+    '<button class="btn ghost small" id="updateClose" type="button">Close</button></div>' +
+    '<div id="updateBody"></div>' +
+    "</div>";
+  $("updateClose").onclick = closeUpdateDialog;
+  box.onclick = e => { if(e.target === box) closeUpdateDialog(); };
+  $("fileMenuBtn").focus({preventScroll: true});
+  openModal(box, "Updates", {focus: "#updateClose"});
+  renderUpdateDialog();
+  checkForUpdates({manual: true});
+}
+function closeUpdateDialog(){ closeModal($("updateDialog")); }
+async function checkForUpdates(opts = {}){
+  if(updateBusy) return;
+  if(!opts.manual && !API_TOKEN) return;
+  updateBusy = true;
+  if(isUpdateDialogOpen()) renderUpdateDialog();
+  let next;
+  try{
+    next = await requestUpdateInfo();
+  }catch(e){
+    next = {current: (updateInfo && updateInfo.current) || "", latest: "", url: "",
+      update_available: false, error: (e && e.message) || "Could not check for updates."};
+  }
+  updateBusy = false;
+  updateInfo = next;
+  renderUpdateBadge();
+  if(isUpdateDialogOpen()) renderUpdateDialog();
+  if(!opts.manual && updateInfo.update_available && updateInfo.latest &&
+      updateToasted !== updateInfo.latest){
+    updateToasted = updateInfo.latest;
+    toast("StarBox " + updateInfo.latest + " is available.", true,
+      {label: "Details", fn: openUpdateDialog});
+  }
+}
+$("updateBtn").onclick = openUpdateDialog;
 
 // ---------- Rename a tag across the catalog ----------
 function openTagDialog(){
@@ -4754,6 +4893,7 @@ window.addEventListener("pageshow", e => { if(e.persisted) adoptServerState(); }
 render();
 adoptServerState().then(() => {
   checkReleases();
+  checkForUpdates();
   // Auto-refresh: catalog older than 24h with a known username refreshes
   // quietly in the background so Changes/health are never stale.
   const last = Number(localStorage.getItem("starbox.lastLoad") || 0);

@@ -5,6 +5,15 @@ at v2.3 and continues through v2.21; v1.0–v2.2 are summarized below.
 
 ## Unreleased
 
+### Updates
+**Actions → Updates…** shows the running version and checks GitHub Releases
+for a newer one. StarBox also runs one silent check at startup and shows a
+toast with a Details button when a newer release exists. New `GET /api/update`
+route returns the current version plus the latest release (tag, page URL,
+publish date, notes capped at 6,000 characters) and an `error` when GitHub
+cannot be reached or no release is published. Only a newer numeric tag counts
+as an update; other tags are ignored.
+
 ### Fix Categories review queue
 "Fix Categories" button (`c`) with a count badge opens a queue of close
 category calls, biggest stars first: Keep X, Use Y, Choose another

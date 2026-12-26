@@ -33,6 +33,10 @@ const REQUEST_BUDGET: Duration = Duration::from_secs(120);
 const DEADLINE_MSG: &str = "Stopped after 2 minutes — run it again to continue.";
 const MAX_HANDLERS: usize = 32;
 static ACTIVE_HANDLERS: AtomicUsize = AtomicUsize::new(0);
+// Repository the Updates dialog reads releases from, and the longest release
+// notes excerpt it passes to the UI.
+const UPDATE_REPO: &str = "Rxngo/starbox";
+const UPDATE_NOTES_MAX: usize = 6000;
 
 struct CacheEntry { at: Instant, used: Instant, value: Arc<Value>, size: usize }
 type Cache = Arc<Mutex<HashMap<String, CacheEntry>>>;
@@ -1390,6 +1394,7 @@ fn handle(mut req: tiny_http::Request, cache: Cache, port: u16, api_token: Arc<s
         (Method::Get, "/api/state") => Ok(json_response(read_state())),
         (Method::Get, "/api/state/version") => Ok(json_response(read_state_version())),
         (Method::Get, "/api/backups") => Ok(json_response(list_backups())),
+        (Method::Get, "/api/update") => Ok(json_response(update_check(token.as_deref(), deadline))),
         (Method::Post, "/api/backups/restore") => {
             read_json_body(&mut req, 16_000, "That restore request is too large.")
                 .and_then(|body| restore_backup(&body)).map(json_response)
@@ -1441,7 +1446,7 @@ fn handle(mut req: tiny_http::Request, cache: Cache, port: u16, api_token: Arc<s
         }
         (_, "/") | (_, "/index.html") | (_, "/api/health") | (_, "/api/starred")
         | (_, "/api/detail") | (_, "/api/enrich") | (_, "/api/releases") | (_, "/api/unstar") | (_, "/api/restar") | (_, "/api/lists-sync") | (_, "/api/export") | (_, "/api/state") | (_, "/api/state/version")
-        | (_, "/api/oauth/status") | (_, "/api/oauth/start") | (_, "/api/oauth/poll") | (_, "/api/token-check") | (_, "/api/theme-link") | (_, "/api/backups") | (_, "/api/backups/restore") | (_, "/logo.svg") => {
+        | (_, "/api/oauth/status") | (_, "/api/oauth/start") | (_, "/api/oauth/poll") | (_, "/api/token-check") | (_, "/api/theme-link") | (_, "/api/backups") | (_, "/api/backups/restore") | (_, "/api/update") | (_, "/logo.svg") => {
             Err((405, "Method not allowed.".into()))
         }
         _ => Err((404, "Not found".into())),
@@ -2534,6 +2539,95 @@ fn releases(body: &str, token: Option<&str>, deadline: Instant) -> Result<Value,
         }
     }
     Ok(releases_reply(out, invalid, truncated, token.is_some(), stopped))
+}
+
+/// Split "v2.22.0", "2.22.0-rc.1" or "2.22" into numbers plus a pre-release
+/// flag. Returns None when the tag is not a numeric version.
+fn version_parts(raw: &str) -> Option<(Vec<u64>, bool)> {
+    let s = raw.trim();
+    let s = s.strip_prefix('v').or_else(|| s.strip_prefix('V')).unwrap_or(s);
+    let (core, pre) = match s.split_once('-') {
+        Some((core, rest)) => (core, !rest.trim().is_empty()),
+        None => (s, false),
+    };
+    let core = core.split('+').next().unwrap_or(core);
+    if core.is_empty() {
+        return None;
+    }
+    let nums: Option<Vec<u64>> = core.split('.').map(|p| p.parse::<u64>().ok()).collect();
+    nums.map(|n| (n, pre))
+}
+
+/// True when `latest` is a newer release than `current`. Missing trailing
+/// numbers count as zero, a pre-release sorts before its final release, and
+/// tags that are not numeric versions never count as an update.
+fn is_newer_version(latest: &str, current: &str) -> bool {
+    let (Some((mut a, pre_a)), Some((mut b, pre_b))) =
+        (version_parts(latest), version_parts(current))
+    else { return false; };
+    let len = a.len().max(b.len());
+    a.resize(len, 0);
+    b.resize(len, 0);
+    match a.cmp(&b) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => pre_b && !pre_a,
+    }
+}
+
+/// Shape of the GET /api/update reply: this build's version plus the latest
+/// GitHub release of StarBox. `error` stays empty on success. `url` is the
+/// release page when GitHub sent one on github.com, else the releases list.
+fn update_release_reply(current: &str, releases_url: &str, rel: &Value) -> Value {
+    let gh = |key: &str| rel.get(key).and_then(|v| v.as_str()).unwrap_or("");
+    let tag = gh("tag_name");
+    let latest = tag.strip_prefix('v').or_else(|| tag.strip_prefix('V')).unwrap_or(tag);
+    let notes: String = gh("body").trim().chars().take(UPDATE_NOTES_MAX).collect();
+    let mut url = releases_url.to_string();
+    if gh("html_url").starts_with("https://github.com/") {
+        url = gh("html_url").to_string();
+    }
+    let mut out = json!({
+        "current": current,
+        "latest": latest,
+        "url": url,
+        "published_at": gh("published_at"),
+        "notes": notes,
+        "update_available": !latest.is_empty() && is_newer_version(latest, current),
+        "error": "",
+    });
+    if latest.is_empty() {
+        out["error"] = json!("The latest release has no tag name.");
+    }
+    out
+}
+
+/// GET /api/update — compare this build with the latest GitHub release of
+/// StarBox. Always answers with `current` so the Updates dialog can show the
+/// running version even when GitHub cannot be reached.
+fn update_check(token: Option<&str>, deadline: Instant) -> Value {
+    let current = env!("CARGO_PKG_VERSION");
+    let releases_url = format!("https://github.com/{UPDATE_REPO}/releases");
+    let api = format!("https://api.github.com/repos/{UPDATE_REPO}/releases/latest");
+    // force=true revalidates the cached release with If-None-Match, so every
+    // launch asks GitHub and a 304 costs no rate limit.
+    match github_get_full(&api, token, false, true, Some(deadline)) {
+        Ok((rel, _)) => update_release_reply(current, &releases_url, &rel),
+        Err((404, _)) => json!({
+            "current": current,
+            "latest": "",
+            "url": releases_url,
+            "update_available": false,
+            "error": format!("No published release found for {UPDATE_REPO}. If the repository is private, add a GitHub token in the sidebar."),
+        }),
+        Err((_, msg)) => json!({
+            "current": current,
+            "latest": "",
+            "url": releases_url,
+            "update_available": false,
+            "error": msg,
+        }),
+    }
 }
 
 /// POST /api/export {"filename": "starbox-catalog.json", "content": "..."}
@@ -5272,5 +5366,56 @@ mod tests {
         assert_eq!(human_size(512), "512 B");
         assert_eq!(human_size(1536), "1.5 KB");
         assert_eq!(human_size(2 * 1024 * 1024), "2.0 MB");
+    }
+
+    #[test]
+    fn update_version_comparison() {
+        assert!(is_newer_version("2.22.0", "2.21.0"));
+        assert!(is_newer_version("v2.22.0", "2.21.0"));
+        assert!(is_newer_version("3.0.0", "2.21.0"));
+        assert!(is_newer_version("2.21.1", "2.21"));
+        assert!(is_newer_version("2.22.0-rc.1", "2.21.0"));
+        assert!(is_newer_version("2.22.0", "2.22.0-rc.1"));
+        assert!(!is_newer_version("2.21.0", "2.21.0"));
+        assert!(!is_newer_version("v2.21.0", "2.21.0"));
+        assert!(!is_newer_version("2.20.9", "2.21.0"));
+        assert!(!is_newer_version("2.22.0-rc.1", "2.22.0"));
+        assert!(!is_newer_version("", "2.21.0"));
+        assert!(!is_newer_version("latest", "2.21.0"));
+        assert!(!is_newer_version("2.99", "not-a-version"));
+    }
+
+    #[test]
+    fn update_reply_shape() {
+        let releases = "https://github.com/Rxngo/starbox/releases";
+        let rel = json!({
+            "tag_name": "v2.22.0",
+            "name": "StarBox 2.22.0",
+            "html_url": "https://github.com/Rxngo/starbox/releases/tag/v2.22.0",
+            "published_at": "2026-12-26T10:00:00Z",
+            "body": "  Release notes  "
+        });
+        let out = update_release_reply("2.21.0", releases, &rel);
+        assert_eq!(out["current"], "2.21.0");
+        assert_eq!(out["latest"], "2.22.0");
+        assert_eq!(out["url"], "https://github.com/Rxngo/starbox/releases/tag/v2.22.0");
+        assert_eq!(out["notes"], "Release notes");
+        assert_eq!(out["update_available"], true);
+        assert_eq!(out["error"], "");
+        assert_eq!(out.get("name"), None);
+        // Same version: no update, notes capped, non-GitHub URLs rejected.
+        let big = "x".repeat(UPDATE_NOTES_MAX + 50);
+        let same = json!({
+            "tag_name": "2.21.0", "html_url": "javascript:alert(1)", "body": big
+        });
+        let out2 = update_release_reply("2.21.0", releases, &same);
+        assert_eq!(out2["latest"], "2.21.0");
+        assert_eq!(out2["update_available"], false);
+        assert_eq!(out2["url"], releases);
+        assert_eq!(out2["notes"].as_str().unwrap().chars().count(), UPDATE_NOTES_MAX);
+        // A release without a tag is an error, not an update.
+        let out3 = update_release_reply("2.21.0", releases, &json!({}));
+        assert_eq!(out3["update_available"], false);
+        assert!(out3["error"].as_str().unwrap().contains("tag"));
     }
 }
