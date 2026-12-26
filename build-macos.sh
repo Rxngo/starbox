@@ -17,8 +17,9 @@ if [ "${1:-}" = "universal" ]; then
     -output dist/starbox
   echo "Universal binary: dist/starbox"
   lipo -info dist/starbox
+  echo "Run it with: ./dist/starbox"
 else
   cargo build --release
   echo "Binary: target/release/starbox ($(uname -m))"
+  echo "Run it with: ./target/release/starbox"
 fi
-echo "Run it with: ./target/release/starbox   (or ./dist/starbox)"
