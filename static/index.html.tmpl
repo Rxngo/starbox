@@ -4726,12 +4726,15 @@ try{
   personal = normalizePersonal(personal);
   source = localStorage.getItem("starbox.source") || "";
   // A cache missing any key that server adoption always writes is partial.
-  // Do not let the early-return paths in adoptServerState() trust it.
+  // Do not let the early-return paths in adoptServerState() or a dirty push
+  // trust it: drop the cache version and the sync base, so the full server
+  // state is fetched and adopted first.
   let cacheComplete = true;
   try{
     cacheComplete = [...DATA_KEYS, "starbox.source"].every(k => localStorage.getItem(k) !== null);
   }catch(e){ cacheComplete = false; }
   if(!cacheComplete){
+    syncBase = 0;
     cacheAt = 0;
     try{ localStorage.removeItem("starbox.cacheAt"); }catch(e){}
   }
