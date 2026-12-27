@@ -101,7 +101,26 @@ fn state_path() -> std::path::PathBuf {
     data_dir().join("state.json")
 }
 
-static STATE_LOCK: Mutex<()> = Mutex::new(());
+// Lock a stable sibling: state.json itself is replaced on every commit.
+// Independent servers and CLI restores all hold this handle until the
+// version check, snapshots, backup, rename and cache update are complete.
+fn lock_state(dir: &std::path::Path) -> Result<std::fs::File, (u16, String)> {
+    let mut dirs = std::fs::DirBuilder::new();
+    let mut opts = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        dirs.mode(0o700);
+        opts.mode(0o600);
+    }
+    dirs.recursive(true).create(dir)
+        .map_err(|e| (500, format!("Could not create {}: {e}", dir.display())))?;
+    let file = opts.read(true).write(true).create(true).truncate(false)
+        .open(dir.join("state.lock"))
+        .map_err(|e| (500, format!("Could not open catalog lock: {e}")))?;
+    file.lock().map_err(|e| (500, format!("Could not lock catalog: {e}")))?;
+    Ok(file)
+}
 
 fn parse_state_object(text: &str) -> Option<Value> {
     match serde_json::from_str::<Value>(text) {
@@ -123,6 +142,11 @@ const MAX_BACKUPS: usize = 14;
 const MAX_BACKUP_BYTES: u64 = 64 * 1024 * 1024;
 
 fn validate_state_fields(obj: &serde_json::Map<String, Value>) -> Result<(), String> {
+    for k in ["source", "sourceKind", "username", "list"] {
+        if obj.get(k).is_some_and(|v| !v.is_string()) {
+            return Err(format!("State {k} must be text."));
+        }
+    }
     if let Some(r) = obj.get("repos") {
         if !r.is_array() { return Err("State repos must be an array.".into()); }
     }
@@ -162,7 +186,9 @@ fn good_state_value(prev: &Value) -> Option<Value> {
 // types and at least one known state key.
 fn parse_good_state(text: &str) -> Option<Value> {
     let parsed = parse_state_object(text)?;
-    good_state_value(&parsed)?;
+    let obj = parsed.as_object()?;
+    validate_state_fields(obj).ok()?;
+    if !STATE_KNOWN_KEYS.iter().any(|k| obj.contains_key(*k)) { return None; }
     Some(parsed)
 }
 
@@ -410,7 +436,9 @@ fn list_backups() -> Value {
     list_backups_in(&data_dir())
 }
 
-fn restore_backup_in(dir: &std::path::Path, name: &str) -> Result<Value, (u16, String)> {
+fn restore_backup_in(dir: &std::path::Path, name: &str, expected_version: Option<u64>)
+    -> Result<Value, (u16, String)>
+{
     if !valid_backup_name(name) {
         return Err((400, "Invalid restore point name.".into()));
     }
@@ -434,7 +462,7 @@ fn restore_backup_in(dir: &std::path::Path, name: &str) -> Result<Value, (u16, S
     let restored = parse_backup_state(&text)
         .ok_or_else(|| (400, "Restore point is not valid StarBox state.".to_string()))?;
     let now_ms = epoch_ms();
-    let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = lock_state(dir)?;
     let state_file = dir.join("state.json");
     let existing = match std::fs::read_to_string(&state_file) {
         Ok(text) => Some(text),
@@ -448,6 +476,11 @@ fn restore_backup_in(dir: &std::path::Path, name: &str) -> Result<Value, (u16, S
     // shape-valid state is copied into snapshots or promoted to .bak.
     let existing_parsed = existing.as_deref().and_then(parse_state_object);
     let existing_version = existing_parsed.as_ref().and_then(state_version).unwrap_or(0);
+    // A different process might have saved between the browser's final
+    // flush and this restore. Check again while holding the file lock.
+    if expected_version.is_some_and(|v| v != existing_version) {
+        return Err((409, "The catalog changed before restoring. Review the latest copy and retry.".into()));
+    }
     let existing_valid = existing.as_deref().and_then(parse_good_state);
     let backup_text = std::fs::read_to_string(dir.join("state.json.bak")).ok();
     let backup_valid = backup_text.as_deref().and_then(parse_good_state);
@@ -488,7 +521,9 @@ fn restore_backup(body: &str) -> Result<Value, (u16, String)> {
     let parsed: Value = serde_json::from_str(body)
         .map_err(|_| (400, "Send JSON like {\"name\": \"state-YYYY-MM-DD.json\"}".to_string()))?;
     let name = parsed.get("name").and_then(|v| v.as_str()).unwrap_or("");
-    restore_backup_in(&data_dir(), name)
+    let expected = parsed.get("base_updated_at").map(|v| value_version(v)
+        .ok_or((400, "Invalid catalog version.".to_string()))).transpose()?;
+    restore_backup_in(&data_dir(), name, expected)
 }
 
 // Stored version numbers are millisecond timestamps. The write guard and the
@@ -519,7 +554,7 @@ fn write_file_atomic(dir: &std::path::Path, name: &str, text: &str) -> std::io::
         }
         let mut f = opts.open(&tmp)?;
         f.write_all(text.as_bytes())?;
-        let _ = f.sync_all();
+        f.sync_all()?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -527,7 +562,7 @@ fn write_file_atomic(dir: &std::path::Path, name: &str, text: &str) -> std::io::
         }
         std::fs::rename(&tmp, dir.join(name))?;
         #[cfg(unix)]
-        if let Ok(d) = std::fs::File::open(dir) { let _ = d.sync_all(); }
+        std::fs::File::open(dir)?.sync_all()?;
         Ok(())
     })();
     if result.is_err() { let _ = std::fs::remove_file(&tmp); }
@@ -544,8 +579,6 @@ fn write_state_atomic(dir: &std::path::Path, text: &str) -> std::io::Result<()> 
 fn commit_state_in(dir: &std::path::Path, text: &str, bak_text: Option<&str>,
     new_updated: u64) -> Result<(), (u16, String)>
 {
-    std::fs::create_dir_all(dir)
-        .map_err(|e| (500, format!("Could not create {}: {e}", dir.display())))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -554,7 +587,8 @@ fn commit_state_in(dir: &std::path::Path, text: &str, bak_text: Option<&str>,
     // Keep the previous good copy as .bak, 0600 and written atomically so a
     // crash cannot destroy the only backup.
     if let Some(prev) = bak_text {
-        let _ = write_file_atomic(dir, "state.json.bak", prev);
+        write_file_atomic(dir, "state.json.bak", prev)
+            .map_err(|e| (500, format!("Could not back up the current catalog: {e}")))?;
     }
     write_state_atomic(dir, text)
         .map_err(|e| (500, format!("Could not save state: {e}")))?;
@@ -572,36 +606,32 @@ fn commit_state_in(dir: &std::path::Path, text: &str, bak_text: Option<&str>,
 fn backup_state_in(dir: &std::path::Path) -> Option<Value> {
     std::fs::read_to_string(dir.join("state.json.bak"))
         .ok()
-        .and_then(|t| parse_state_object(&t))
+        .and_then(|t| parse_good_state(&t))
 }
 
-fn quarantine_corrupt_state(dir: &std::path::Path) {
+fn quarantine_corrupt_state(dir: &std::path::Path) -> std::io::Result<()> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos()).unwrap_or(0);
     // pid+nanos: two processes (or two corruptions in one second) must not
     // clobber each other's quarantined copy.
     let quarantine = dir.join(format!("state.json.corrupt-{}-{nanos}", std::process::id()));
-    let _ = std::fs::rename(dir.join("state.json"), &quarantine);
+    std::fs::rename(dir.join("state.json"), &quarantine)?;
     eprintln!("Warning: corrupt state.json moved to {}", quarantine.display());
+    Ok(())
 }
 
 fn recover_quarantined_state(dir: &std::path::Path) -> Value {
     // Quarantine corrupt state instead of silently treating it as empty (the
     // next sync would overwrite whatever was in there), then recover the last
     // good backup if there is one.
-    quarantine_corrupt_state(dir);
-    // Put the backup back as the primary so later writes are version-checked
-    // against the recovered state. Only when the corrupt file was really
-    // moved aside (never clobber it).
-    let quarantined = !dir.join("state.json").exists();
-    let backup_text = std::fs::read_to_string(dir.join("state.json.bak")).ok();
-    match backup_text.as_deref().and_then(parse_state_object) {
+    if let Err(e) = quarantine_corrupt_state(dir) {
+        return json!({"error": format!("Could not quarantine damaged catalog: {e}")});
+    }
+    match backup_state_in(dir) {
         Some(mut v) => {
-            if quarantined {
-                if let Some(bak) = backup_text.as_deref() {
-                    let _ = write_state_atomic(dir, bak);
-                }
+            if let Err(e) = write_state_atomic(dir, &v.to_string()) {
+                return json!({"error": format!("Could not recover catalog backup: {e}")});
             }
             if let Some(obj) = v.as_object_mut() {
                 obj.insert("recovered".into(), json!(true));
@@ -704,7 +734,8 @@ fn clear_state_version_cache() {
 }
 
 fn read_state_version_in(dir: &std::path::Path) -> u64 {
-    let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // The stamp and version come from the same open handle. Only the full
+    // read below can change the file (during recovery).
     let (path, file, stamp) = open_state_file(dir);
     let Ok(file) = file else { return 0; };
     let Some(stamp) = stamp else { return 0; };
@@ -727,14 +758,17 @@ fn read_state_version() -> Value {
 }
 
 fn read_state_in(dir: &std::path::Path) -> Value {
-    let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = match lock_state(dir) {
+        Ok(file) => file,
+        Err((_, msg)) => return json!({"error": msg}),
+    };
     let (path, opened, stamp) = open_state_file(dir);
     let read = opened.and_then(|mut f| {
         let mut text = String::new();
         f.read_to_string(&mut text).map(|_| text)
     });
     match read {
-        Ok(text) => match parse_state_object(&text) {
+        Ok(text) => match parse_good_state(&text) {
             Some(v) => {
                 if let Some(stamp) = stamp {
                     cache_state_version(&path, stamp, state_version(&v).unwrap_or(0));
@@ -805,7 +839,7 @@ fn write_state_in(body: &str, dir: &std::path::Path) -> Result<Value, (u16, Stri
     // unreadable primary is never overwritten here: the sender is told to
     // reload, and the GET path quarantines it and recovers the backup.
     let now_ms = epoch_ms();
-    let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = lock_state(dir)?;
     let state_file = dir.join("state.json");
     let existing = match std::fs::read_to_string(&state_file) {
         Ok(text) => Some(text),
@@ -814,7 +848,7 @@ fn write_state_in(body: &str, dir: &std::path::Path) -> Result<Value, (u16, Stri
             "Saved state could not be read; reload to adopt it.".into())),
         Err(e) => return Err((500, format!("Could not read saved state: {e}"))),
     };
-    let prev_state = existing.as_deref().map(parse_state_object);
+    let prev_state = existing.as_deref().map(parse_good_state);
     let new_updated = match prev_state.as_ref() {
         None => now_ms, // no saved state yet: the first write is accepted
         Some(None) => return Err((409,
@@ -828,8 +862,8 @@ fn write_state_in(body: &str, dir: &std::path::Path) -> Result<Value, (u16, Stri
             now_ms.max(stored.saturating_add(1))
         }
     };
-    // First write of each UTC day snapshots the previous good state. A backup
-    // failure must not block saving the catalog itself.
+    // Daily snapshots are optional. The immediate .bak in commit_state_in
+    // must succeed before an existing catalog can be replaced.
     if let Some(Some(prev)) = prev_state.as_ref() {
         if let Err(e) = snapshot_daily_if_needed(dir, prev, now_ms) {
             eprintln!("Warning: could not save daily restore point: {e}");
@@ -2222,6 +2256,7 @@ fn starred(user: &str, token: Option<&str>, cache: &Cache, refresh: bool, deadli
                 "source": format!("starred by @{user}"),
                 "count": repos.len(),
                 "truncated": truncated,
+                "partial": true,
                 "errors": [{"input": "pages", "error": DEADLINE_MSG}],
                 "repos": repos,
             }));
@@ -2253,6 +2288,7 @@ fn starred(user: &str, token: Option<&str>, cache: &Cache, refresh: bool, deadli
                         "source": format!("starred by @{user}"),
                         "count": repos.len(),
                         "truncated": truncated,
+                        "partial": true,
                         "errors": [{"input": format!("page {page}"), "error": e.1}],
                         "repos": repos,
                     });
@@ -2330,16 +2366,7 @@ fn enrich_graphql(names: &[String], token: &str, deadline: Instant, cache: &Cach
             Ok(t) => t,
             Err(_) => chunk_failed!(),
         };
-        let mut query = String::from("query {");
-        for (i, name) in chunk.iter().enumerate() {
-            let Some((owner, repo)) = name.split_once('/') else {
-                chunk_failed!();
-            };
-            query.push_str(&format!(
-                " r{i}: repository(owner: {owner:?}, name: {repo:?}) {{ databaseId nameWithOwner name description url homepageUrl stargazerCount forkCount isArchived isFork pushedAt createdAt updatedAt openIssues {{ totalCount }} primaryLanguage {{ name }} licenseInfo {{ spdxId }} owner {{ login avatarUrl }} repositoryTopics(first: 20) {{ nodes {{ topic {{ name }} }} }} }}"
-            ));
-        }
-        query.push('}');
+        let Some(query) = enrich_query(chunk) else { chunk_failed!(); };
         let agent = agent();
         let mut resp = match agent
             .post("https://api.github.com/graphql")
@@ -2386,72 +2413,75 @@ fn enrich_graphql(names: &[String], token: &str, deadline: Instant, cache: &Cach
         let Some(data) = body.get("data").filter(|d| !d.is_null()) else {
             chunk_failed!();
         };
-        for i in 0..chunk.len() {
-            let Some(r) = data.get(format!("r{i}")).filter(|v| !v.is_null()) else {
-                missing.push(chunk[i].clone());
-                continue;
-            };
-            let topics: Vec<String> = r
-                .pointer("/repositoryTopics/nodes")
-                .and_then(|v| v.as_array())
-                .map(|a| a.iter()
-                    .filter_map(|n| n.pointer("/topic/name").and_then(|t| t.as_str()).map(String::from))
-                    .collect())
-                .unwrap_or_default();
-            // Normalize into the REST shape to_repo already understands.
-            let rest = json!({
-                "id": r.get("databaseId").cloned().unwrap_or(json!(0)),
-                "full_name": r.get("nameWithOwner").cloned().unwrap_or(json!("")),
-                "name": r.get("name").cloned().unwrap_or(json!("")),
-                "description": r.get("description").cloned().unwrap_or(json!("")),
-                "html_url": r.get("url").cloned().unwrap_or(json!("")),
-                "homepage": r.get("homepageUrl").cloned().unwrap_or(json!("")),
-                "stargazers_count": r.get("stargazerCount").cloned().unwrap_or(json!(0)),
-                "forks_count": r.get("forkCount").cloned().unwrap_or(json!(0)),
-                "open_issues_count": r.pointer("/openIssues/totalCount").cloned().unwrap_or(json!(0)),
-                "updated_at": r.get("updatedAt").cloned().unwrap_or(json!("")),
-                "archived": r.get("isArchived").cloned().unwrap_or(json!(false)),
-                "fork": r.get("isFork").cloned().unwrap_or(json!(false)),
-                "pushed_at": r.get("pushedAt").cloned().unwrap_or(json!("")),
-                "created_at": r.get("createdAt").cloned().unwrap_or(json!("")),
-                "language": r.pointer("/primaryLanguage/name").cloned().unwrap_or(json!("")),
-                "license": {"spdx_id": r.pointer("/licenseInfo/spdxId").cloned().unwrap_or(json!(""))},
-                "owner": {
-                    "login": r.pointer("/owner/login").cloned().unwrap_or(json!("")),
-                    "avatar_url": r.pointer("/owner/avatarUrl").cloned().unwrap_or(json!("")),
-                },
-                "topics": topics,
-            });
-            // Cache the normalized repo so later REST lookups and repeated
-            // enrich calls can skip GitHub.
-            if let Some(full) = rest.get("full_name").and_then(|v| v.as_str()) {
-                if !full.is_empty() {
-                    let key = etag_key(&format!("repo:{}", full.to_lowercase()), Some(token));
-                    store(cache, key, rest.clone());
-                }
-            }
-            out.push(to_repo(&rest, None));
-        }
+        // Only explicit nulls mean missing. A response with absent aliases
+        // is incomplete and needs the same fallback as a failed request.
+        if (0..chunk.len()).any(|i| data.get(format!("r{i}")).is_none()) { chunk_failed!(); }
+        collect_enrich_rows(chunk, data, token, cache, &mut out, &mut missing);
     }
     GraphqlOutcome::Done { repos: out, not_found: missing, fill, stopped: None }
 }
 
-/// Which requested names to report as not found after a GraphQL enrich.
-/// Null aliases are authoritative; a requested name that merely differs
-/// from every returned full_name was renamed/transferred (GraphQL resolves
-/// the old name to the repo under its new one), so it is NOT missing.
-/// `found` is accepted to make that rename case explicit at the call site.
-fn graphql_not_found(requested: &[String], found: &[String], null_aliases: &[String]) -> Vec<String> {
-    let _ = found; // renames explain requested/found mismatches; see above
-    let mut out: Vec<String> = Vec::new();
-    for name in null_aliases {
-        if requested.iter().any(|r| r.eq_ignore_ascii_case(name))
-            && !out.iter().any(|o: &String| o.eq_ignore_ascii_case(name))
-        {
-            out.push(name.clone());
-        }
+fn enrich_query(chunk: &[String]) -> Option<String> {
+    let mut query = String::from("query {");
+    for (i, name) in chunk.iter().enumerate() {
+        let (owner, repo) = name.split_once('/')?;
+        query.push_str(&format!(
+            " r{i}: repository(owner: {owner:?}, name: {repo:?}) {{ databaseId nameWithOwner name description url homepageUrl stargazerCount forkCount isArchived isFork pushedAt createdAt updatedAt openIssues: issues(first: 1, states: [OPEN]) {{ totalCount }} primaryLanguage {{ name }} licenseInfo {{ spdxId }} owner {{ login avatarUrl }} repositoryTopics(first: 20) {{ nodes {{ topic {{ name }} }} }} }}"
+        ));
     }
-    out
+    query.push('}');
+    Some(query)
+}
+
+// Match by query slot. GitHub can resolve a requested name to a new owner.
+fn collect_enrich_rows(chunk: &[String], data: &Value, token: &str, cache: &Cache,
+    out: &mut Vec<Repo>, missing: &mut Vec<String>) {
+    for (i, name) in chunk.iter().enumerate() {
+        let Some(r) = data.get(format!("r{i}")).filter(|v| !v.is_null()) else {
+            missing.push(name.clone());
+            continue;
+        };
+        let topics: Vec<String> = r
+            .pointer("/repositoryTopics/nodes")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter()
+                .filter_map(|n| n.pointer("/topic/name").and_then(|t| t.as_str()).map(String::from))
+                .collect())
+            .unwrap_or_default();
+        // Normalize into the REST shape to_repo already understands.
+        let rest = json!({
+            "id": r.get("databaseId").cloned().unwrap_or(json!(0)),
+            "full_name": r.get("nameWithOwner").cloned().unwrap_or(json!("")),
+            "name": r.get("name").cloned().unwrap_or(json!("")),
+            "description": r.get("description").cloned().unwrap_or(json!("")),
+            "html_url": r.get("url").cloned().unwrap_or(json!("")),
+            "homepage": r.get("homepageUrl").cloned().unwrap_or(json!("")),
+            "stargazers_count": r.get("stargazerCount").cloned().unwrap_or(json!(0)),
+            "forks_count": r.get("forkCount").cloned().unwrap_or(json!(0)),
+            "open_issues_count": r.pointer("/openIssues/totalCount").cloned().unwrap_or(json!(0)),
+            "updated_at": r.get("updatedAt").cloned().unwrap_or(json!("")),
+            "archived": r.get("isArchived").cloned().unwrap_or(json!(false)),
+            "fork": r.get("isFork").cloned().unwrap_or(json!(false)),
+            "pushed_at": r.get("pushedAt").cloned().unwrap_or(json!("")),
+            "created_at": r.get("createdAt").cloned().unwrap_or(json!("")),
+            "language": r.pointer("/primaryLanguage/name").cloned().unwrap_or(json!("")),
+            "license": {"spdx_id": r.pointer("/licenseInfo/spdxId").cloned().unwrap_or(json!(""))},
+            "owner": {
+                "login": r.pointer("/owner/login").cloned().unwrap_or(json!("")),
+                "avatar_url": r.pointer("/owner/avatarUrl").cloned().unwrap_or(json!("")),
+            },
+            "topics": topics,
+        });
+        // Cache the normalized repo so later REST lookups and repeated
+        // enrich calls can skip GitHub.
+        if let Some(full) = rest.get("full_name").and_then(|v| v.as_str()) {
+            if !full.is_empty() {
+                let key = etag_key(&format!("repo:{}", full.to_lowercase()), Some(token));
+                store(cache, key, rest.clone());
+            }
+        }
+        out.push(to_repo(&rest, None));
+    }
 }
 
 /// Shape of the POST /api/releases reply. `auth` says whether a GitHub token
@@ -2794,7 +2824,7 @@ fn write_stars(body: &str, token: Option<&str>, star: bool, deadline: Instant) -
         "Unstarring needs a classic GitHub token with the public_repo box ticked. Add one under GitHub Token in the sidebar.".to_string()
     }))?;
     let (names, truncated) = star_write_names(body)?;
-    let mut done = 0usize;
+    let mut confirmed = Vec::new();
     let mut errors: Vec<Value> = Vec::new();
     let mut stopped: Option<String> = None;
     for chunk in names.chunks(8) {
@@ -2834,7 +2864,7 @@ fn write_stars(body: &str, token: Option<&str>, star: bool, deadline: Instant) -
         });
         for (name, result) in chunk.iter().zip(results) {
             match result {
-                StarWriteResult::Done => done += 1,
+                StarWriteResult::Done => confirmed.push(name),
                 StarWriteResult::Failed { fatal, msg } => {
                     if fatal && stopped.is_none() { stopped = Some(msg.clone()); }
                     errors.push(json!({"input": name, "error": msg}));
@@ -2842,11 +2872,31 @@ fn write_stars(body: &str, token: Option<&str>, star: bool, deadline: Instant) -
             }
         }
     }
-    if star {
-        Ok(json!({"starred": done, "errors": errors, "truncated": truncated}))
-    } else {
-        Ok(json!({"unstarred": done, "errors": errors, "truncated": truncated}))
+    let count_key = if star { "starred" } else { "unstarred" };
+    Ok(json!({(count_key): confirmed.len(), "confirmed": confirmed, "errors": errors, "truncated": truncated}))
+}
+
+// Validate every destination before the first mutation, including categories
+// from later batches. Never assume a list with the right name is private.
+fn private_list_ids(data: &Value, wanted: &HashSet<String>)
+    -> Result<HashMap<String, String>, (u16, String)>
+{
+    let incomplete = || (502, "GitHub returned incomplete list details. Sync stopped.".to_string());
+    if data.pointer("/viewer/lists/pageInfo/hasNextPage") != Some(&Value::Bool(false)) {
+        return Err(incomplete());
     }
+    let nodes = data.pointer("/viewer/lists/nodes").and_then(Value::as_array).ok_or_else(incomplete)?;
+    let mut ids = HashMap::new();
+    for node in nodes {
+        let name = node["name"].as_str().ok_or_else(incomplete)?;
+        let key = name.to_lowercase();
+        if !wanted.contains(&key) { continue; }
+        if node["isPrivate"].as_bool() != Some(true) {
+            return Err((409, format!("GitHub list “{name}” could not be verified as private. Make it private or rename it before syncing.")));
+        }
+        ids.insert(key, node["id"].as_str().ok_or_else(incomplete)?.to_string());
+    }
+    Ok(ids)
 }
 
 /// POST /api/lists-sync {"items": [{"repo": "owner/repo", "category": "AI & ML"}]}
@@ -2867,6 +2917,9 @@ fn lists_sync(body: &str, token: Option<&str>, deadline: Instant) -> Result<Valu
             Some((repo, cat))
         }).collect())
         .unwrap_or_default();
+    if parsed["items"].as_array().is_some_and(|rows| rows.len() != raw_items.len()) {
+        return Err((400, "Check project names and categories before syncing.".into()));
+    }
     let truncated = raw_items.len().saturating_sub(1000);
     let mut seen_items = HashSet::new();
     let items: Vec<(String, String)> = raw_items.into_iter()
@@ -2876,27 +2929,17 @@ fn lists_sync(body: &str, token: Option<&str>, deadline: Instant) -> Result<Valu
         return Err((400, "Nothing to sync.".into()));
     }
 
-    // Existing lists.
+    let mut wanted: HashSet<String> = items.iter().map(|(_, c)| c.to_lowercase()).collect();
+    if let Some(categories) = parsed["categories"].as_array() {
+        wanted.extend(categories.iter().filter_map(Value::as_str).map(|c| c.trim().to_lowercase()));
+    }
     let (data, list_errors) = graphql(token,
-        "query { viewer { lists(first: 100) { nodes { id name } } } }", json!({}), deadline)
+        "query { viewer { lists(first: 100) { pageInfo { hasNextPage } nodes { id name isPrivate } } } }", json!({}), deadline)
         .map_err(|(_, e)| (502, e))?;
-    if !list_errors.is_empty() && data.pointer("/viewer/lists/nodes").is_none() {
-        return Err((502, format!("Reading your GitHub Lists failed: {}", list_errors[0].1)));
+    if let Some((_, msg)) = list_errors.first() {
+        return Err((502, format!("Reading your GitHub Lists failed: {msg}")));
     }
-    if let Some((_, msg)) = list_errors.iter().find(|(_, m)| fatal_github_message(m)) {
-        return Err((403, msg.clone()));
-    }
-    let mut list_ids: HashMap<String, String> = HashMap::new();
-    if let Some(nodes) = data.pointer("/viewer/lists/nodes").and_then(|v| v.as_array()) {
-        for n in nodes {
-            if let (Some(id), Some(name)) = (
-                n.get("id").and_then(|v| v.as_str()),
-                n.get("name").and_then(|v| v.as_str()),
-            ) {
-                list_ids.insert(name.to_lowercase(), id.to_string());
-            }
-        }
-    }
+    let mut list_ids = private_list_ids(&data, &wanted)?;
     // Create missing category lists.
     let mut created: Vec<String> = Vec::new();
     let cats: Vec<String> = {
@@ -2909,11 +2952,14 @@ fn lists_sync(body: &str, token: Option<&str>, deadline: Instant) -> Result<Valu
             return Err((504, format!("Stopped after 2 minutes while creating list {cat} — run Sync Lists again to continue.")));
         }
         let (data, gql_errors) = graphql(token,
-            "mutation($name: String!) { createUserList(input: {name: $name, description: \"Organized by StarBox\", isPrivate: true}) { list { id } } }",
+            "mutation($name: String!) { createUserList(input: {name: $name, description: \"Organized by StarBox\", isPrivate: true}) { list { id isPrivate } } }",
             json!({"name": cat}), deadline)
             .map_err(|(_, e)| (502, format!("Creating list {cat}: {e}")))?;
         if let Some((_, msg)) = gql_errors.iter().find(|(_, m)| fatal_github_message(m)) {
             return Err((403, format!("Creating list {cat}: {msg}")));
+        }
+        if data.pointer("/createUserList/list/isPrivate").and_then(Value::as_bool) != Some(true) {
+            return Err((502, format!("Could not verify that the new list “{cat}” is private.")));
         }
         let id = data.pointer("/createUserList/list/id").and_then(|v| v.as_str())
             .ok_or((502, format!("Creating list {cat}: no id returned")))?;
@@ -2922,7 +2968,7 @@ fn lists_sync(body: &str, token: Option<&str>, deadline: Instant) -> Result<Valu
     }
 
     // Repo node IDs in batches, then aliased membership mutations.
-    let mut synced = 0usize;
+    let mut confirmed = Vec::new();
     let mut errors: Vec<Value> = Vec::new();
     for chunk in items.chunks(20) {
         if Instant::now() >= deadline {
@@ -2971,7 +3017,7 @@ fn lists_sync(body: &str, token: Option<&str>, deadline: Instant) -> Result<Valu
                 for (i, (repo, _)) in chunk.iter().enumerate() {
                     let alias = format!("m{i}");
                     if data.get(&alias).is_some() && !data[&alias].is_null() {
-                        synced += 1;
+                        confirmed.push(repo);
                     } else if let Some((_, msg)) = gql_errors.iter().find(|(a, _)| *a == alias) {
                         errors.push(json!({"input": repo, "error": msg}));
                     }
@@ -2991,7 +3037,7 @@ fn lists_sync(body: &str, token: Option<&str>, deadline: Instant) -> Result<Valu
             std::thread::sleep(Duration::from_millis(300));
         }
     }
-    Ok(json!({"synced": synced, "created_lists": created, "errors": errors, "truncated": truncated}))
+    Ok(json!({"synced": confirmed.len(), "confirmed": confirmed, "created_lists": created, "errors": errors, "truncated": truncated}))
 }
 
 /// POST /api/enrich {"repos": ["owner/repo", "https://github.com/owner/repo", ...]}
@@ -3053,9 +3099,7 @@ fn enrich(body: &str, token: Option<&str>, cache: &Cache, deadline: Instant) -> 
                 match enrich_graphql(&gql_names, t, deadline, cache) {
                     GraphqlOutcome::Fatal(code, msg) => return Err((code, msg)),
                     GraphqlOutcome::Done { repos: got, not_found, fill, stopped } => {
-                        let found: Vec<String> = got.iter()
-                            .map(|r| r.full_name.clone()).collect();
-                        for n in graphql_not_found(&gql_names, &found, &not_found) {
+                        for n in not_found {
                             if errors.len() < 50 {
                                 errors.push(json!({"input": n, "error": "Not found on GitHub"}));
                             }
@@ -3147,6 +3191,7 @@ fn enrich(body: &str, token: Option<&str>, cache: &Cache, deadline: Instant) -> 
 
     Ok(json!({
         "source": "your list",
+        "partial": !errors.is_empty(),
         "count": repos.len(),
         "repos": repos,
         "errors": errors,
@@ -3621,7 +3666,7 @@ fn load_state() -> Value {
 fn load_state_in(dir: &std::path::Path) -> Value {
     let empty = || json!({"repos": [], "personal": {}, "overrides": {}});
     match std::fs::read_to_string(dir.join("state.json")) {
-        Ok(text) => match parse_state_object(&text) {
+        Ok(text) => match parse_good_state(&text) {
             Some(v) => v,
             None => match backup_state_in(dir) {
                 Some(v) => {
@@ -3853,6 +3898,7 @@ fn repo_matches(state: &Value, repo: &Value, query: &str) -> bool {
                     .map(|a| a.iter().any(|t| t.as_str()
                         .map(|s| s.to_lowercase()) == Some(v.to_string())))
                     .unwrap_or(false),
+                "status" if v == "none" => pers_str("status").is_empty(),
                 "status" => pers_str("status") == v,
                 "tag" => pers_tags.iter().any(|t| norm_tag(t) == norm_tag(v)),
                 "health" => health_of(repo) == v,
@@ -4000,7 +4046,7 @@ fn cli(cmd: &Command) -> i32 {
                 None => { eprintln!("No restore points yet."); return 1; }
             }
         } else { name.clone() };
-        return match restore_backup_in(&data_dir(), &target) {
+        return match restore_backup_in(&data_dir(), &target, None) {
             Ok(out) => {
                 let projects = out["projects"].as_u64().unwrap_or(0);
                 println!("Restored {} ({} project{}).", terminal_safe(&target), projects,
@@ -4046,7 +4092,8 @@ fn cli(cmd: &Command) -> i32 {
                 }
             }
             let query = status.as_deref()
-                .map(|s| format!("status:{s}")).unwrap_or_default();
+                .map(|s| if s == "none" { "no:status".into() } else { format!("status:{s}") })
+                .unwrap_or_default();
             for repo in search_refs(&state, &query).into_iter()
                 .filter(|r| category.as_deref()
                     .map(|c| category_matches(category_for(&state, r), c))
@@ -4326,6 +4373,78 @@ mod tests {
     }
 
     #[test]
+    fn competing_processes_cannot_both_save_the_same_version() {
+        // Use the real test executable so a process-local mutex cannot
+        // accidentally make this pass.
+        const CHILD: &str = "STARBOX_TEST_WRITER";
+        if let Ok(writer) = std::env::var(CHILD) {
+            let dir = data_dir();
+            let body = json!({"repos": [], "base_updated_at": 10, "source": writer});
+            std::fs::write(dir.join(format!("{writer}.ready")), "").unwrap();
+            let status = match write_state_in(&body.to_string(), &dir) {
+                Ok(_) => "saved",
+                Err((409, _)) => "conflict",
+                Err(err) => panic!("{err:?}"),
+            };
+            std::fs::write(dir.join(writer), status).unwrap();
+            return;
+        }
+        let dir = temp_dir("writers");
+        let guard = lock_state(&dir).unwrap();
+        write_state_atomic(&dir, r#"{"repos":[],"updated_at":10,"source":"original"}"#).unwrap();
+        let mut children = ["left", "right"].map(|name| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::competing_processes_cannot_both_save_the_same_version"])
+                .env(CHILD, name).env("STARBOX_DATA_DIR", &dir)
+                .stdout(std::process::Stdio::null()).spawn().unwrap()
+        });
+        let start = Instant::now();
+        while !dir.join("left.ready").exists() || !dir.join("right.ready").exists() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!dir.join("left").exists() && !dir.join("right").exists());
+        drop(guard);
+        for child in &mut children { assert!(child.wait().unwrap().success()); }
+        let mut results = ["left", "right"].map(|w| std::fs::read_to_string(dir.join(w)).unwrap());
+        results.sort();
+        assert_eq!(results, ["conflict", "saved"]);
+        assert_eq!(backup_state_in(&dir).unwrap()["source"], "original");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn malformed_primary_cannot_replace_a_good_backup() {
+        let dir = temp_dir("bad-shape");
+        let good = r#"{"repos":[],"source":"intact","updated_at":9}"#;
+        let bad = r#"{"repos":{},"updated_at":10}"#;
+        std::fs::write(dir.join("state.json.bak"), good).unwrap();
+        std::fs::write(dir.join("state.json"), bad).unwrap();
+        let save = r#"{"repos":[],"base_updated_at":10}"#;
+        assert_eq!(write_state_in(save, &dir).unwrap_err().0, 409);
+        assert_eq!(load_state_in(&dir)["source"], "intact");
+        assert_eq!(read_state_in(&dir)["recovered"], true);
+        assert_eq!(read_state_in(&dir)["source"], "intact");
+        assert_eq!(std::fs::read_to_string(dir.join("state.json.bak")).unwrap(), good);
+        std::fs::write(dir.join("state.json.bak"), bad).unwrap();
+        assert!(backup_state_in(&dir).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_immediate_backup_leaves_primary_untouched() {
+        let dir = temp_dir("no-backup");
+        let good = r#"{"repos":[],"source":"intact","updated_at":10}"#;
+        std::fs::write(dir.join("state.json"), good).unwrap();
+        std::fs::create_dir(dir.join("state.json.bak")).unwrap();
+        let err = write_state_in(r#"{"repos":[],"base_updated_at":10}"#, &dir).unwrap_err();
+        assert_eq!(err.0, 500);
+        assert!(err.1.contains("back up"));
+        assert_eq!(std::fs::read_to_string(dir.join("state.json")).unwrap(), good);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn state_roundtrip_strips_token() {
         let dir = temp_dir("roundtrip");
         let out = write_state_in(r#"{"repos":[],"personal":{"a/b":{"note":"hi"}},"token":"secret"}"#, &dir).unwrap();
@@ -4556,6 +4675,10 @@ mod tests {
         let state = catalog_state();
         let repos = state_repos(&state);
         let m = |i: usize, q: &str| repo_matches(&state, &repos[i], q);
+        for q in ["no:status", "status:none"] {
+            assert!(!m(0, q));
+            assert!(m(1, q));
+        }
         // has:/no: full value set; unknown values match nothing.
         for q in ["has:note", "has:tag", "has:status", "has:license", "has:homepage"] {
             assert!(m(0, q), "{q}");
@@ -4601,13 +4724,42 @@ mod tests {
     }
 
     #[test]
-    fn graphql_rename_not_missing() {
-        let requested = vec!["old/name".into(), "gone/repo".into()];
-        let found = vec!["new/name".into()];
-        // Renamed repo resolves under its new name: only the null alias is missing.
-        assert_eq!(graphql_not_found(&requested, &found, &["gone/repo".into()]),
-                   vec!["gone/repo".to_string()]);
-        assert!(graphql_not_found(&requested[..1], &found, &[]).is_empty());
+    fn list_sync_requires_verified_private_destinations() {
+        let wanted = HashSet::from(["security".to_string(), "later".to_string()]);
+        let mut data = json!({"viewer":{"lists":{
+            "pageInfo":{"hasNextPage":false}, "nodes":[
+                {"id":"1","name":"Security","isPrivate":true},
+                {"id":"2","name":"Unrelated","isPrivate":false}
+            ]
+        }}});
+        let ids = private_list_ids(&data, &wanted).unwrap();
+        assert_eq!(ids.len(), 1);
+        assert_eq!(ids["security"], "1");
+        data["viewer"]["lists"]["nodes"][1]["name"] = json!("LATER");
+        assert_eq!(private_list_ids(&data, &wanted).unwrap_err().0, 409);
+        data["viewer"]["lists"]["nodes"][1]["isPrivate"] = Value::Null;
+        assert_eq!(private_list_ids(&data, &wanted).unwrap_err().0, 409);
+        data["viewer"]["lists"]["pageInfo"]["hasNextPage"] = json!(true);
+        assert_eq!(private_list_ids(&data, &wanted).unwrap_err().0, 502);
+    }
+
+    #[test]
+    fn graphql_batch_handles_open_issues_renames_and_missing_repos() {
+        let names = vec!["old/name".into(), "gone/repo".into()];
+        let query = enrich_query(&names).unwrap();
+        assert_eq!(query.matches("openIssues: issues(first: 1, states: [OPEN]) { totalCount }").count(), 2);
+        assert!(query.contains(r#"r0: repository(owner: "old", name: "name")"#));
+        let data = json!({
+            "r0": {"databaseId": 17, "nameWithOwner": "new/name", "name": "name",
+                   "owner": {"login": "new"}, "openIssues": {"totalCount": 3}},
+            "r1": null
+        });
+        let (mut found, mut missing) = (Vec::new(), Vec::new());
+        collect_enrich_rows(&names, &data, "test", &Cache::default(), &mut found, &mut missing);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].full_name, "new/name");
+        assert_eq!(found[0].open_issues, 3);
+        assert_eq!(missing, ["gone/repo"]);
     }
 
     #[test]
@@ -5086,6 +5238,22 @@ mod tests {
     }
 
     #[test]
+    fn restore_rejects_changes_since_the_last_browser_save() {
+        let dir = temp_dir("restore-conflict");
+        let name = "state-2020-01-02.json";
+        let backups = ensure_backups_dir(&dir).unwrap();
+        std::fs::write(backups.join(name), r#"{"repos":[],"source":"old"}"#).unwrap();
+        let current = write_state_in(r#"{"repos":[],"source":"new"}"#, &dir).unwrap();
+        let version = state_version(&current).unwrap();
+        assert_eq!(restore_backup_in(&dir, name, Some(version - 1)).unwrap_err().0, 409);
+        assert_eq!(read_state_in(&dir)["source"], "new");
+        assert_eq!(backup_files(&backups).len(), 1);
+        restore_backup_in(&dir, name, Some(version)).unwrap();
+        assert_eq!(read_state_in(&dir)["source"], "old");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn restore_point_restore_bumps_version_keeps_bak_and_saves_pre_restore() {
         let dir = temp_dir("restore-normal");
         let bdir = dir.join("backups");
@@ -5100,7 +5268,7 @@ mod tests {
         std::fs::write(dir.join("state.json"), current.to_string()).unwrap();
         std::fs::write(dir.join("state.json.bak"), json!({"repos": [],
             "source": "older", "updated_at": 8000}).to_string()).unwrap();
-        let out = restore_backup_in(&dir, snap_name).unwrap();
+        let out = restore_backup_in(&dir, snap_name, None).unwrap();
         assert_eq!(out["ok"], true);
         assert_eq!(out["restored"], snap_name);
         assert_eq!(out["projects"], 1);
@@ -5140,7 +5308,7 @@ mod tests {
         std::fs::write(dir.join("state.json"), json!({
             "repos": [], "source": "future", "updated_at": 4102444800000u64
         }).to_string()).unwrap();
-        let out2 = restore_backup_in(&dir, snap_name).unwrap();
+        let out2 = restore_backup_in(&dir, snap_name, None).unwrap();
         assert_eq!(out2["updated_at"], 4102444800001u64);
         let pre2 = out2["pre_restore"].as_str().unwrap().to_string();
         assert_ne!(pre, pre2);
@@ -5173,7 +5341,7 @@ mod tests {
             "updated_at": 7000, "token": "ghp_bak"
         }).to_string();
         std::fs::write(dir.join("state.json.bak"), &bak_text).unwrap();
-        let out = restore_backup_in(&dir, snap_name).unwrap();
+        let out = restore_backup_in(&dir, snap_name, None).unwrap();
         assert_eq!(out["ok"], true);
         let pre = out["pre_restore"].as_str().unwrap().to_string();
         assert!(bdir.join(&pre).is_file());
@@ -5194,7 +5362,7 @@ mod tests {
         std::fs::write(bdir2.join("state-2021-04-05.json"), json!({
             "repos": [{"id": 3, "full_name": "fresh/repo"}], "source": "fresh"
         }).to_string()).unwrap();
-        let out2 = restore_backup_in(&dir2, "state-2021-04-05.json").unwrap();
+        let out2 = restore_backup_in(&dir2, "state-2021-04-05.json", None).unwrap();
         assert_eq!(out2["projects"], 1);
         assert!(out2["pre_restore"].is_null());
         let back2 = read_state_in(&dir2);
@@ -5204,7 +5372,7 @@ mod tests {
         std::fs::write(dir2.join("state.json"), [0xff, 0xfe, 0x00]).unwrap();
         let good_bak = json!({"repos": [], "source": "binary-bak", "updated_at": 1234}).to_string();
         std::fs::write(dir2.join("state.json.bak"), &good_bak).unwrap();
-        let out3 = restore_backup_in(&dir2, "state-2021-04-05.json").unwrap();
+        let out3 = restore_backup_in(&dir2, "state-2021-04-05.json", None).unwrap();
         assert!(out3["pre_restore"].is_string());
         assert_eq!(std::fs::read_to_string(dir2.join("state.json.bak")).unwrap(), good_bak);
         assert_eq!(read_state_in(&dir2)["source"], "fresh");
@@ -5229,7 +5397,7 @@ mod tests {
             "source": "good-bak", "updated_at": 8000, "token": "ghp_bak"
         }).to_string();
         std::fs::write(dir3.join("state.json.bak"), &good_bak3).unwrap();
-        let out4 = restore_backup_in(&dir3, snap3).unwrap();
+        let out4 = restore_backup_in(&dir3, snap3, None).unwrap();
         assert_eq!(out4["updated_at"], 4102444800001u64);
         let pre4 = out4["pre_restore"].as_str().unwrap().to_string();
         let pre4_val: Value = serde_json::from_str(
@@ -5265,23 +5433,23 @@ mod tests {
             ("state-2024-01-07.json", "{}"),
         ] {
             std::fs::write(bdir.join(name), text).unwrap();
-            let err = restore_backup_in(&dir, name).unwrap_err();
+            let err = restore_backup_in(&dir, name, None).unwrap_err();
             assert_eq!(err.0, 400, "{name}: {}", err.1);
         }
         for bad in ["", "state.json", "state.json.bak", "../state.json",
             "../state-2024-01-01.json", "state-2026-1-1.json", "state-2026-13-01.json",
             "state-2026-02-30.json", "state-2026-01-01T25-00-00-000Z.json",
             "state-2026-01-01.json/../x", "/etc/passwd", "state-2026-01-01.json.tmp-1"] {
-            let err = restore_backup_in(&dir, bad).unwrap_err();
+            let err = restore_backup_in(&dir, bad, None).unwrap_err();
             assert_eq!(err.0, 400, "{bad:?}");
         }
-        assert_eq!(restore_backup_in(&dir, "state-2023-03-04.json").unwrap_err().0, 404);
+        assert_eq!(restore_backup_in(&dir, "state-2023-03-04.json", None).unwrap_err().0, 404);
         #[cfg(unix)]
         {
             let target = dir.join("target.json");
             std::fs::write(&target, r#"{"repos":[],"source":"ok"}"#).unwrap();
             std::os::unix::fs::symlink(&target, bdir.join("state-2024-02-02.json")).unwrap();
-            let err = restore_backup_in(&dir, "state-2024-02-02.json").unwrap_err();
+            let err = restore_backup_in(&dir, "state-2024-02-02.json", None).unwrap_err();
             assert_eq!(err.0, 400);
             let listing = list_backups_in(&dir);
             assert!(listing["backups"].as_array().unwrap().is_empty());

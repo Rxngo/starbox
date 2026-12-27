@@ -43,7 +43,7 @@ The packages are not notarized or signed with a developer certificate.
 
 Prerequisites:
 
-- Rust from `rustup.rs` (`cargo` and `rustc`). The first build downloads the
+- Rust 1.89 or later from `rustup.rs` (`cargo` and `rustc`). The first build downloads the
   crates in `Cargo.lock`.
 - `python3`, used to generate the app icon.
 - Tauri CLI v2. `build-desktop.sh` installs it on the first run if it is
@@ -80,7 +80,7 @@ universal macOS build):
 
 ## 3. Browser version from source
 
-You need Rust from `rustup.rs`; the first build downloads the crates in
+You need Rust 1.89 or later from `rustup.rs`. The first build downloads the crates in
 `Cargo.lock`.
 
 ```bash

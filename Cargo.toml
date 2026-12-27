@@ -2,6 +2,7 @@
 name = "starbox"
 version = "2.21.0"
 edition = "2021"
+rust-version = "1.89"
 description = "StarBox — your GitHub starred projects, enriched and organized by what they're for"
 license = "MIT"
 

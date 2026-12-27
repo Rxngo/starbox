@@ -1,0 +1,327 @@
+"""Browser regressions. Run cargo build, then python3 tests/ui.py with Playwright Chromium."""
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import time
+import unittest
+from urllib.parse import urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def catalog(size=2):
+    return {
+        "repos": [{"id": i, "full_name": f"team/project-{i}"} for i in range(1, size + 1)],
+        "source": "starred by @amy", "sourceKind": "stars", "username": "amy",
+        "personal": {"1": {"note": "original", "tags": ["keep"]}},
+        "lastLoad": int(time.time() * 1000), "updated_at": 10,
+    }
+
+
+class BrowserTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        pw = sync_playwright().start()
+        cls.addClassCleanup(pw.stop)
+        cls.browser = pw.chromium.launch()
+        cls.addClassCleanup(cls.browser.close)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name, "state.json")
+        target = Path(os.environ.get("CARGO_TARGET_DIR", "target"))
+        binary = target / "debug" / ("starbox.exe" if os.name == "nt" else "starbox")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        env = dict(os.environ, STARBOX_DATA_DIR=tmp.name)
+        env.pop("GITHUB_TOKEN", None)
+        env.pop("STARBOX_GITHUB_CLIENT_ID", None)
+        server = subprocess.Popen([binary, "--port", str(port)], env=env,
+                                  stdout=subprocess.PIPE, text=True)
+        self.addCleanup(server.stdout.close)
+        self.addCleanup(server.wait, 5)
+        self.addCleanup(server.terminate)
+        self.url = next(line.split()[-1] for line in server.stdout if "starbox_token=" in line)
+        context = self.browser.new_context(reduced_motion="reduce")
+        self.addCleanup(context.close)
+        self.requests = []
+        self.replies = {}
+        self.errors = []
+        context.route("**/*", self.route)
+        self.page = context.new_page()
+        self.page.set_default_timeout(6000)
+        self.page.on("pageerror", lambda error: self.errors.append(str(error)))
+        self.page.on("dialog", lambda dialog: dialog.accept())
+
+    def tearDown(self):
+        self.assertEqual(self.errors, [])
+
+    def route(self, route):
+        # Allow only the isolated server's UI and state file. No GitHub traffic.
+        req = route.request
+        url = urlsplit(req.url)
+        if url.netloc != urlsplit(self.url).netloc:
+            return route.abort()
+        path = url.path
+        if path in ("/", "/logo.svg", "/api/state", "/api/state/version"):
+            return route.continue_()
+        self.requests.append(path)
+        if path in ("/api/backups", "/api/backups/restore"):
+            return route.continue_()
+        response = self.replies.get(path, {})
+        if callable(response):
+            return response(route)
+        route.fulfill(json=response)
+
+    def start(self, data):
+        if data:
+            self.state.write_text(json.dumps(data))
+        self.page.goto(self.url, wait_until="networkidle")
+
+    def disk(self):
+        return json.loads(self.state.read_text())
+
+    def import_data(self, data):
+        self.page.set_input_files("#importFile", {
+            "name": "catalog.json", "mimeType": "application/json",
+            "buffer": json.dumps(data).encode(),
+        })
+
+    def test_close_before_first_note_reaches_disk(self):
+        self.start(None)
+        self.replies["/api/starred"] = catalog(200)
+        p = self.page
+        p.fill("#username", "amy")
+        p.click("#loadStars")
+        expect(p.locator("#syncNote")).to_contain_text("saved to")
+        self.assertGreater(self.state.stat().st_size, 65536)
+        self.assertTrue(p.evaluate("[...DATA_KEYS].every(k => localStorage.getItem(k) !== null)"))
+        p.evaluate("openDrawer('team/project-1')")
+        p.fill("#dNote", "just typed")
+        p.goto("about:blank")
+        self.assertFalse(self.disk()["personal"])
+        p.goto(self.url)
+        expect(p.locator("#syncNote")).to_contain_text("saved to")
+        self.assertEqual(self.disk()["personal"]["1"]["note"], "just typed")
+        self.assertFalse(p.evaluate("Object.keys(localStorage).some(k => k.startsWith('starbox.pending.'))"))
+
+    def test_conflict_blocks_restore_and_preserves_draft(self):
+        self.start(catalog())
+        self.state.write_text(json.dumps(dict(catalog(), updated_at=11)))
+        p = self.page
+        p.evaluate("""async () => {
+            await openDrawer('team/project-1');
+            $('dNote').value = 'keep my draft';
+            $('dNote').dispatchEvent(new Event('input'));
+            closeDrawer();
+            await restoreBackup({name:'state-2026-01-01.json', projects:1});
+        }""")
+        self.assertNotIn("/api/backups/restore", self.requests)
+        self.assertTrue(p.is_visible("#saveConflict"))
+        self.assertEqual(p.evaluate("personal[1].note"), "keep my draft")
+        p.reload(wait_until="networkidle")
+        self.assertTrue(p.is_visible("#saveConflict"))
+        self.assertEqual(p.evaluate("personal[1].note"), "keep my draft")
+        p.click("#loadDisk")
+        expect(p.locator("#saveConflict")).to_be_hidden()
+        self.assertEqual(p.evaluate("syncBase"), 11)
+        self.assertEqual(p.evaluate("personal[1].note"), "original")
+
+    def test_restore_waits_for_edits_made_during_a_save(self):
+        self.start(catalog())
+        self.assertTrue(self.page.evaluate("""async () => {
+            const setNote = note => {
+                personal[1].note = note;
+                store("starbox.personal", JSON.stringify(personal));
+            };
+            setNote("first");
+            const saving = syncState();
+            setNote("second");
+            const ready = flushStateBeforeRestore();
+            await saving;
+            return await ready;
+        }"""))
+        self.assertEqual(self.disk()["personal"]["1"]["note"], "second")
+
+    def test_two_tabs_keep_separate_edits_on_conflict(self):
+        self.start(catalog())
+        other = self.page.context.new_page()
+        other.goto(self.url, wait_until="networkidle")
+        self.page.evaluate("""() => {
+            personal[1].note = 'first tab draft';
+            store('starbox.personal', JSON.stringify(personal));
+            clearTimeout(syncTimer);
+        }""")
+        self.assertTrue(other.evaluate("""async () => {
+            personal[1].note = 'second tab saved';
+            store('starbox.personal', JSON.stringify(personal));
+            return await syncState();
+        }"""))
+        expect(self.page.locator("#saveConflict")).to_be_visible()
+        self.assertEqual(self.page.evaluate("personal[1].note"), "first tab draft")
+        self.assertEqual(self.disk()["personal"]["1"]["note"], "second tab saved")
+        self.page.click("#loadDisk")
+        expect(self.page.locator("#saveConflict")).to_be_hidden()
+        self.assertEqual(self.page.evaluate("personal[1].note"), "second tab saved")
+
+    def test_restore_rechecks_version_and_rejects_late_refresh(self):
+        self.start(catalog())
+        snapshots = self.state.parent / "backups"
+        snapshots.mkdir()
+        name = "state-2025-01-01.json"
+        (snapshots / name).write_text(json.dumps(dict(catalog(1), source="restored")))
+        self.state.write_text(json.dumps(dict(catalog(), source="concurrent", updated_at=11)))
+        p = self.page
+        restore = "name => restoreBackup({name,projects:1})"
+        p.evaluate(restore, name)
+        self.assertEqual(self.disk()["source"], "concurrent")
+        self.assertEqual(p.evaluate("syncBase"), 11)
+        delayed = []
+        self.replies["/api/starred"] = lambda route: delayed.append(route)
+        with p.expect_request("**/api/starred?*"):
+            p.click("#loadStars")
+        p.evaluate(restore, name)
+        delayed.pop().fulfill(json=catalog())
+        expect(p.locator("#loadStars")).to_be_enabled()
+        self.assertEqual(p.evaluate("[repos.length, source]"), [1, "restored"])
+        self.assertEqual(self.disk()["source"], "restored")
+
+    def test_unstar_needs_explicit_confirmation_for_the_same_id(self):
+        self.start(catalog())
+        p = self.page
+        p.evaluate("""async () => {
+            $('token').value = 'fixture';
+            await openDrawer('team/project-1');
+            repos = repos.map(r => ({...r}));
+            const original = window.confirm;
+            window.confirm = () => false;
+            await $('dUnstar').onclick();
+            window.confirm = original;
+        }""")
+        self.assertNotIn("/api/unstar", self.requests)
+        self.assertEqual(p.evaluate("personal[1].note"), "original")
+        self.replies["/api/unstar"] = {"unstarred": 0, "confirmed": []}
+        p.evaluate("$('dUnstar').onclick()")
+        self.assertEqual(p.evaluate("personal[1].tags"), ["keep"])
+        self.replies["/api/unstar"] = {"unstarred": 1, "confirmed": ["team/project-1"]}
+        p.evaluate("$('dUnstar').onclick()")
+        self.assertEqual(p.evaluate("repos.map(r => r.id)"), [2])
+        self.assertIsNone(p.evaluate("personal[1]"))
+
+    def test_partial_refresh_and_failed_user_do_not_change_catalog(self):
+        before = catalog(300)
+        self.start(before)
+        self.replies["/api/starred"] = dict(catalog(100), partial=True,
+                                             errors=[{"input": "page 2", "error": "timeout"}])
+        p = self.page
+        p.fill("#username", "bob")
+        p.evaluate("loadStars()")
+        self.assertEqual(p.evaluate("repos.length"), 300)
+        self.assertFalse(p.inner_text("#diffbar"))
+        self.assertEqual(p.evaluate("lastLoad"), before["lastLoad"])
+        p.evaluate("""async () => {
+            personal[1].note = "after failure";
+            store("starbox.personal", JSON.stringify(personal));
+            await syncState();
+        }""")
+        self.assertEqual(self.disk()["username"], "amy")
+        self.assertEqual(len(self.disk()["repos"]), 300)
+
+    def test_bad_import_cannot_replace_projects_or_notes(self):
+        self.start(catalog())
+        for data in [{"repos": [{}], "personal": {}}, dict(catalog(), source=123),
+                     dict(catalog(), personal=[]), dict(catalog(), repos=[{}, {"full_name": "a/b"}])]:
+            self.import_data(data)
+            expect(self.page.locator("#toast")).to_contain_text("export")
+            self.page.click("#toast")
+            self.assertEqual(self.page.evaluate("[repos.length,personal[1].note,isDirty()]"),
+                             [2, "original", False])
+
+    def test_late_refresh_after_import(self):
+        self.start(catalog())
+        delayed = []
+        self.replies["/api/starred"] = lambda route: delayed.append(route)
+        with self.page.expect_request("**/api/starred?*"):
+            self.page.click("#loadStars")
+        self.import_data([{"id": 99, "full_name": "team/new"}])
+        expect(self.page.locator('.card[data-repo="team/new"]')).to_be_visible()
+        delayed.pop().fulfill(json=catalog())
+        expect(self.page.locator("#loadStars")).to_be_enabled()
+        self.assertEqual(self.page.evaluate("repos[0].id"), 99)
+        self.assertTrue(self.page.is_enabled("#loadStars"))
+
+    def test_list_batches_and_retry_only_unfinished_items(self):
+        self.start(catalog(1001))
+        batches = []
+
+        def sync(route):
+            body = route.request.post_data_json
+            names = [row["repo"] for row in body["items"]]
+            batches.append(names)
+            done = [] if len(batches) == 2 else names
+            route.fulfill(json={"synced": len(done), "confirmed": done, "errors": []})
+
+        self.replies["/api/lists-sync"] = sync
+        p = self.page
+        p.evaluate("async () => { $('token').value='fixture'; await $('listsBtn').onclick(); }")
+        self.assertIn("1 unfinished", p.inner_text("#toast"))
+        p.click("#toast .toast-action")
+        expect(p.locator("#toast")).to_contain_text("Synced 1 of 1")
+        self.assertEqual([len(b) for b in batches], [1000, 1, 1])
+        self.assertEqual(batches[2], ["team/project-1001"])
+
+    def test_no_status_collection_and_legacy_query(self):
+        data = catalog()
+        data["personal"]["1"]["status"] = "reference"
+        self.start(data)
+        p = self.page
+        p.select_option("#statusFilter", "none")
+        p.click("#saveCollection")
+        self.assertEqual(p.evaluate("collections[0].query"), "no:status")
+        self.assertEqual(p.evaluate("countMatches('status:none')"), 1)
+        self.assertEqual(p.evaluate("countMatches('no:status')"), 1)
+
+    def test_stale_threshold_and_one_inbox_write_per_refresh(self):
+        data = catalog(1)
+        data["repos"][0]["pushed_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                                       time.gmtime(time.time() - 731 * 86400))
+        self.start(data)
+        self.replies["/api/starred"] = data
+        p = self.page
+        p.evaluate("""async () => {
+            lastLoad = Date.now() - 2 * 864e5;
+            await loadStars();
+        }""")
+        self.assertEqual(p.evaluate("inbox.entries[0].text"), "project-1 went stale")
+        self.replies["/api/starred"] = catalog(4000)
+        writes = p.evaluate("""async () => {
+            const old = Storage.prototype.setItem;
+            let count = 0;
+            Storage.prototype.setItem = function(key, value) {
+                if(key === "starbox.inbox") count++;
+                old.call(this, key, value);
+            };
+            await loadStars();
+            return count;
+        }""")
+        self.assertEqual(writes, 1)
+        self.assertEqual(p.evaluate("inbox.entries.length"), 200)
+
+    def test_first_release_after_successful_empty_check(self):
+        self.start(catalog())
+        p = self.page
+        p.evaluate("personal[1].status = 'want'")
+        for tag in ["", "v1", "v1", "v2"]:
+            self.replies["/api/releases"] = {"auth": True, "releases": [
+                {"repo": "team/project-1", "tag": tag}]}
+            p.evaluate("async () => { localStorage.removeItem('starbox.releaseCheck'); await checkReleases(); }")
+        self.assertEqual(p.evaluate("inbox.entries.map(e => e.tag)"), ["v2", "v1"])
+
+
+if __name__ == "__main__":
+    unittest.main()

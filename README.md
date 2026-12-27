@@ -36,7 +36,7 @@ is ad-hoc signed only) with no automatic updater.
 Prebuilt packages for macOS, Windows, and Linux (`.dmg`/`.app.zip`, `x64`
 NSIS `.exe`, `amd64`/`arm64` `.deb` and `.AppImage`, plus `SHA256SUMS.txt`)
 are attached to GitHub Releases. If no release is listed yet, build from
-source with Rust from `rustup.rs` (the desktop build also needs `python3` and
+source with Rust 1.89 or later from `rustup.rs` (the desktop build also needs `python3` and
 platform build tools):
 
 ```bash
@@ -144,7 +144,11 @@ First run:
 - **Export and import:** save the catalog as JSON or as a Markdown
   awesome-list grouped by category. JSON exports include the catalog and
   your personal layer: notes, tags, statuses, category overrides, custom
-  categories, inbox, and collections. Import a JSON export to load it again.
+  categories, inbox, and collections. Import checks the file before replacing
+  your catalog. An incomplete refresh leaves your previous catalog in place.
+- **Conflicting edits** — If another copy saves first, StarBox pauses saving
+  and keeps your draft. Choose **Export Edits** to keep a separate copy,
+  then **Load Disk Copy** to discard the draft and resume from disk.
 - **Restore points:** StarBox writes a sanitized copy of the previous good
   state to `~/.starbox/backups/` on the first change of each UTC day, plus
   one copy before each restore. It keeps the newest 14 copies, up to 64 MB.
@@ -153,7 +157,8 @@ First run:
   moves the state version forward, keeps the `.bak` copy, and works when
   `state.json` is corrupt or missing.
 - **GitHub write-back:** **Sync Lists** mirrors your categories into private
-  GitHub Lists; GitHub replaces each repo's list membership, so a synced
+  GitHub Lists. A matching public list stops sync. Rename it or make it private
+  before retrying. GitHub replaces each repo's list membership, so a synced
   repo lands in exactly its category list. **Unstar** removes stars on
   GitHub, and **Undo** stars them again with their notes and tags. Sync
   Lists needs a token with the `user` scope; Unstar and Undo need
@@ -241,6 +246,11 @@ and requires the per-launch token for every `/api/*` call. State writes are
 atomic, keep a `.bak` copy, and quarantine a corrupt file. Dependencies are
 `tiny_http`, `ureq`, `serde`, and `serde_json`, plus Tauri in `desktop/`.
 There is no async runtime, no database, and no frontend build step.
+
+Run `cargo test --locked --release` for the Rust tests. To exercise the
+embedded UI, run `cargo build --locked` and then `python3 tests/ui.py`
+with Python Playwright and Chromium available. These optional browser tests
+use temporary catalogs and simulate all GitHub requests.
 
 ## Status
 

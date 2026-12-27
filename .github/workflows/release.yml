@@ -16,6 +16,10 @@ jobs:
 
       - name: Check tag matches app version
         run: |
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            echo "Run Release from a version tag." >&2
+            exit 1
+          fi
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
           desktop_version="$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/src-tauri/Cargo.toml | head -n 1)"
           tauri_version="$(python3 -c 'import json; print(json.load(open("desktop/src-tauri/tauri.conf.json"))["version"])')"
@@ -98,9 +102,17 @@ jobs:
           if-no-files-found: error
 
   linux:
-    name: Build Linux packages
+    name: Build Linux ${{ matrix.arch }} packages
     needs: preflight
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -135,67 +147,19 @@ jobs:
             exit 1
           fi
           mkdir -p release
-          cp "${debs[0]}" "release/StarBox_${version}_amd64.deb"
-          cp "${appimages[0]}" "release/StarBox_${version}_amd64.AppImage"
+          cp "${debs[0]}" "release/StarBox_${version}_${{ matrix.arch }}.deb"
+          cp "${appimages[0]}" "release/StarBox_${version}_${{ matrix.arch }}.AppImage"
 
       - name: Upload release files
         uses: actions/upload-artifact@v7
         with:
-          name: release-linux
-          path: release/*
-          if-no-files-found: error
-
-  linux-arm64:
-    name: Build Linux arm64 packages
-    needs: preflight
-    runs-on: ubuntu-22.04-arm
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libssl-dev \
-            build-essential \
-            curl wget file patchelf libfuse2
-
-      - name: Build Linux packages
-        run: ./build-desktop.sh
-
-      - name: Collect release files
-        run: |
-          set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          bundle="desktop/src-tauri/target/release/bundle"
-          debs=("$bundle"/deb/*.deb)
-          appimages=("$bundle"/appimage/*.AppImage)
-          if [ "${#debs[@]}" -ne 1 ] || [ ! -f "${debs[0]}" ]; then
-            echo "Expected one .deb in $bundle/deb." >&2
-            exit 1
-          fi
-          if [ "${#appimages[@]}" -ne 1 ] || [ ! -f "${appimages[0]}" ]; then
-            echo "Expected one AppImage in $bundle/appimage." >&2
-            exit 1
-          fi
-          mkdir -p release
-          cp "${debs[0]}" "release/StarBox_${version}_arm64.deb"
-          cp "${appimages[0]}" "release/StarBox_${version}_arm64.AppImage"
-
-      - name: Upload release files
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-linux-arm64
+          name: release-linux-${{ matrix.arch }}
           path: release/*
           if-no-files-found: error
 
   publish:
     name: Publish GitHub release
-    needs: [macos, windows, linux, linux-arm64]
+    needs: [macos, windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -237,7 +201,7 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" release/* --clobber
           else
-            gh release create "$GITHUB_REF_NAME" release/* \
+            gh release create "$GITHUB_REF_NAME" --verify-tag release/* \
               --title "StarBox ${GITHUB_REF_NAME#v}" \
               --generate-notes
           fi
