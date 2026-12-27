@@ -35,8 +35,9 @@ is ad-hoc signed only) with no automatic updater.
 
 Prebuilt packages for macOS, Windows, and Linux (`.dmg`/`.app.zip`, `x64`
 NSIS `.exe`, `amd64`/`arm64` `.deb` and `.AppImage`, plus `SHA256SUMS.txt`)
-are not published yet. Build from source for now with Rust from `rustup.rs`
-(the desktop build also needs `python3` and platform build tools):
+are attached to GitHub Releases. If no release is listed yet, build from
+source with Rust from `rustup.rs` (the desktop build also needs `python3` and
+platform build tools):
 
 ```bash
 cargo run --release    # browser UI: prints a launch link with a per-run token
@@ -164,9 +165,8 @@ First run:
 Releases for a newer one. StarBox also runs one silent check at startup and
 shows a toast with a **Details** button when a newer release exists. Only a
 newer version tag counts as an update. The check reads the latest release
-of `Rxngo/starbox` through the GitHub API: without a saved token it works
-only once the repository is public, and in a private repository you need a
-GitHub token in the sidebar.
+of `Rxngo/starbox` through the GitHub API. Without a saved token it counts
+against the unauthenticated rate limit.
 
 ## CLI and MCP
 
@@ -250,8 +250,7 @@ only when the **Release** workflow is started manually against a version tag
 such as `v2.21.0`. The tag must match the version in `Cargo.toml`,
 `desktop/src-tauri/Cargo.toml`, and `desktop/src-tauri/tauri.conf.json`.
 The workflow builds macOS, Windows, and Linux packages and publishes them
-with `SHA256SUMS.txt`. No GitHub Release has been published yet, and the
-repository is currently private. Builds are not notarized or signed with a
+with `SHA256SUMS.txt`. Builds are not notarized or signed with a
 developer certificate (the macOS app is ad-hoc signed only), and there is
 no automatic updater.
 

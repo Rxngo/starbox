@@ -81,7 +81,7 @@ overlay and select mode if touched.
 
 ## Shipped
 
-macOS, Windows, and Linux release packages via GitHub Actions, release feed/change inbox,
+Release workflow for macOS, Windows, and Linux packages via GitHub Actions, release feed/change inbox,
 GraphQL batch enrich, GitHub Lists write-back, MCP/CLI.
 
 ## Workflow

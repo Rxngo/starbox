@@ -2618,7 +2618,7 @@ fn update_check(token: Option<&str>, deadline: Instant) -> Value {
             "latest": "",
             "url": releases_url,
             "update_available": false,
-            "error": format!("No published release found for {UPDATE_REPO}. If the repository is private, add a GitHub token in the sidebar."),
+            "error": format!("No published release found for {UPDATE_REPO}."),
         }),
         Err((_, msg)) => json!({
             "current": current,
@@ -3397,6 +3397,7 @@ const STACK_TOPICS: &[&str] = &[
     "electron", "tauri", "typescript", "javascript", "python", "rust", "go",
 ];
 
+#[cfg(test)]
 fn categorize(repo: &Repo) -> &'static str {
     categorize_scored(repo).0
 }
