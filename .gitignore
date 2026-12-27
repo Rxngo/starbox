@@ -3,4 +3,5 @@ desktop/src-tauri/target/
 desktop/src-tauri/gen/
 desktop/src-tauri/icons/
 /dist/
+StarBox_*x64-setup.exe
 .DS_Store
