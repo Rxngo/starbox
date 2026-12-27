@@ -453,7 +453,18 @@
     background:var(--chrome);backdrop-filter:blur(24px);
     -webkit-backdrop-filter:blur(24px);
     border-right:1px solid var(--line);
-    overflow-y:auto;overscroll-behavior:contain;padding:20px var(--side-pad) 16px;display:flex;flex-direction:column}
+    overflow-y:auto;overscroll-behavior:contain;padding:20px var(--side-pad) 16px;display:flex;flex-direction:column;
+    scrollbar-width:none}
+  .sidebar::-webkit-scrollbar{display:none}
+  /* macOS desktop window: no title bar, so a frosted strip matches the sidebar
+     behind the native window buttons (close, minimize, fullscreen) and covers
+     sidebar content that scrolls underneath it. */
+  .mac-bar{display:none}
+  html.desktop .mac-bar{display:block;flex:none;position:sticky;top:0;z-index:5;height:36px;
+    margin:0 calc(-1 * var(--side-pad)) 8px;background:var(--chrome);
+    backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px)}
+  html.desktop .sidebar{padding-top:0}
+  @media(max-width:860px){html.desktop .mac-bar{margin-left:-16px;margin-right:-16px}}
   .brand{display:flex;align-items:center;gap:10px;padding:0 8px 16px}
   .brand-logo{display:block;width:36px;height:auto;flex:none}
   .brand-text{min-width:0}
@@ -561,7 +572,7 @@
   .bulkbar{border-radius:12px;padding:8px 12px}
   .bulkbar input{width:144px}
   @media (prefers-reduced-transparency: reduce){
-    .sidebar,.topbar,.filterbar{background:var(--bg);backdrop-filter:none;-webkit-backdrop-filter:none}
+    .sidebar,.topbar,.filterbar,html.desktop .mac-bar{background:var(--bg);backdrop-filter:none;-webkit-backdrop-filter:none}
   }
   @media(max-width:1400px){.topbar #search{width:190px}}
   @media(max-width:1180px){
@@ -726,8 +737,9 @@
 </head>
 <body>
 <div class="window">
-  <aside class="sidebar" aria-label="Library">
-    <div class="brand">
+  <aside class="sidebar" aria-label="Library" data-tauri-drag-region>
+    <div class="mac-bar" aria-hidden="true" data-tauri-drag-region></div>
+    <div class="brand" data-tauri-drag-region="deep">
       <img class="brand-logo" src="/logo.svg" alt="" width="36" height="39">
       <div class="brand-text">
         <div class="logo">StarBox</div>
@@ -800,12 +812,12 @@
   </aside>
 
   <div class="content">
-    <header class="topbar">
-      <div class="titleblock">
+    <header class="topbar" data-tauri-drag-region>
+      <div class="titleblock" data-tauri-drag-region="deep">
         <h1 id="viewTitle">All Projects</h1>
         <div class="stats" id="stats" aria-live="polite"></div>
       </div>
-      <div class="spacer"></div>
+      <div class="spacer" data-tauri-drag-region></div>
       <div class="tb-search">
         <label class="sr" for="search">Search projects</label><input type="search" id="search" placeholder="Search" autocomplete="off" spellcheck="false" title="Search projects ( / ) — operators like lang: cat: topic: -topic: stars:&gt;1000; press ? for the full list">
         <div class="tb-menu" id="fileMenu">
@@ -883,6 +895,10 @@
 
 <script>
 const $ = id => document.getElementById(id);
+// Desktop app window: the title bar is hidden, so the sidebar leaves room for
+// the native window buttons (see the html.desktop .mac-bar rules above).
+if(new URLSearchParams(location.search).get("starbox_desktop") === "1")
+  document.documentElement.classList.add("desktop");
 // Per-launch API token: supplied in the launch link once, then kept for
 // this browser only so /api/* calls can prove they come from this UI.
 const API_TOKEN_KEY = "starbox.apiToken";

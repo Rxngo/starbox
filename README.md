@@ -4,7 +4,7 @@ StarBox is a local catalog for your GitHub stars. It loads the repositories
 you starred, fills in details such as description, stars, language, topics,
 license, and health, sorts each project into a category by purpose, and
 gives you one place to triage, search, and keep notes on them. Run it as a
-desktop app or in your browser.
+desktop app or in your browser. StarBox is MIT licensed.
 
 ![StarBox catalog view with categorized GitHub stars](docs/screenshots/preview.png)
 
@@ -33,11 +33,10 @@ is ad-hoc signed only) with no automatic updater.
 
 ## Quick start
 
-Download a prebuilt package for macOS, Windows, or Linux from
-[GitHub Releases](../../releases/latest): `.dmg`/`.app.zip`, `x64` NSIS
-`.exe`, `amd64`/`arm64` `.deb` and `.AppImage`, plus `SHA256SUMS.txt`. Or
-build from source with Rust from `rustup.rs` (the desktop build also needs
-`python3` and platform build tools):
+Prebuilt packages for macOS, Windows, and Linux (`.dmg`/`.app.zip`, `x64`
+NSIS `.exe`, `amd64`/`arm64` `.deb` and `.AppImage`, plus `SHA256SUMS.txt`)
+are not published yet. Build from source for now with Rust from `rustup.rs`
+(the desktop build also needs `python3` and platform build tools):
 
 ```bash
 cargo run --release    # browser UI: prints a launch link with a per-run token

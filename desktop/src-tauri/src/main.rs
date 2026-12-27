@@ -103,6 +103,12 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
 }
 
 fn launch_url(port: u16, token: &str) -> String {
+    // The macOS window has no title bar and keeps the native window buttons
+    // over the sidebar, so the UI leaves room for them. The browser build
+    // does not get this flag.
+    #[cfg(target_os = "macos")]
+    return format!("http://127.0.0.1:{port}/?starbox_token={token}&starbox_desktop=1");
+    #[cfg(not(target_os = "macos"))]
     format!("http://127.0.0.1:{port}/?starbox_token={token}")
 }
 
@@ -162,10 +168,19 @@ fn local_app_url(raw: &str, port: u16) -> bool {
 /// macOS reopens the app with no visible windows.
 fn open_main_window(app: &tauri::AppHandle, url: &str, port: u16) -> tauri::Result<()> {
     let url = url.parse().expect("valid url");
-    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
         .title("StarBox")
         .inner_size(1280.0, 860.0)
-        .min_inner_size(720.0, 520.0)
+        .min_inner_size(720.0, 520.0);
+    // macOS: hide the title bar and let the page run to the top edge. The
+    // native traffic lights (close, minimize, fullscreen) stay on top of
+    // the sidebar. Other platforms keep the native title bar.
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .accept_first_mouse(true);
+    builder
         .on_navigation(move |url| {
             let raw = url.as_str();
             if local_app_url(raw, port) {
@@ -249,7 +264,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{allowed_external_url, local_app_url};
+    use super::{allowed_external_url, launch_url, local_app_url};
 
     #[test]
     fn allows_http_and_https_links() {
@@ -280,6 +295,15 @@ mod tests {
         ] {
             assert_eq!(allowed_external_url(bad), None, "{bad:?}");
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn launch_url_marks_the_borderless_mac_window() {
+        assert_eq!(
+            launch_url(7878, "abc"),
+            "http://127.0.0.1:7878/?starbox_token=abc&starbox_desktop=1"
+        );
     }
 
     #[test]
