@@ -254,10 +254,10 @@ use temporary catalogs and simulate all GitHub requests.
 
 ## Status
 
-StarBox is under active development at version 2.21.0; see
+StarBox is under active development at version 2.21.1. See
 [CHANGELOG.md](CHANGELOG.md) for recent changes. Release packages are built
 only when the **Release** workflow is started manually against a version tag
-such as `v2.21.0`. The tag must match the version in `Cargo.toml`,
+such as `v2.21.1`. The tag must match the version in `Cargo.toml`,
 `desktop/src-tauri/Cargo.toml`, and `desktop/src-tauri/tauri.conf.json`.
 The workflow builds macOS, Windows, and Linux packages and publishes them
 with `SHA256SUMS.txt`. Builds are not notarized or signed with a

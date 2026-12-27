@@ -1,7 +1,35 @@
 # Changelog
 
 StarYard (now StarBox) was built Dec 19–20, 2026. The commit history starts
-at v2.3 and continues through v2.21; v1.0–v2.2 are summarized below.
+at v2.3. Versions 1.0–2.2 are summarized below.
+
+## 2.21.1
+
+### Catalog and backups
+
+- When two copies edit the same catalog, StarBox pauses the conflicting save.
+  Use **Export Edits** to keep your changes before choosing **Load Disk Copy**.
+  Reopening the same browser and port can also recover edits pending at close.
+- Restores wait for pending saves and stop if another copy changed the catalog.
+  A damaged catalog can no longer replace a good backup. StarBox reports failures
+  to write the backup or flush a save to disk.
+- Invalid imports, incomplete refreshes, and failed username changes leave the
+  existing catalog in place. A late refresh cannot undo an import or restore.
+
+### GitHub and search
+
+- **Sync Lists** stops if a matching GitHub list is public. It handles more
+  than 1,000 projects in batches and retries only unfinished projects.
+- Canceling **Unstar** keeps notes and tags. StarBox now checks which projects
+  GitHub confirmed before removing them.
+- Fixed GitHub issue counts, alerts for projects becoming stale, and alerts
+  for a tracked project's first release. Refreshes now save inbox changes once
+  per batch.
+- Saved collections and the CLI now agree on projects without a status.
+  Search for `no:status` or run `starbox list --status none`.
+
+Source builds require Rust 1.89 or later. Release builds now require a matching
+version tag and use the same packaging steps for both Linux architectures.
 
 ## 2.21.0
 
