@@ -53,7 +53,7 @@ Restore Points…** dialog with date, size, project count, and a confirm that
 says the current state is saved first, and CLI commands `starbox backups` and
 `starbox restore <name|latest>`.
 
-## v2.21 — Auto-load and toolbar polish
+### Auto-load and toolbar polish
 More cards load in batches as you scroll near the end of the grid; Show More
 stays as a manual fallback. The Worth Another Look section is removed. Sync
 Lists, Markdown, Export, and Import move into an Actions dropdown beside the
