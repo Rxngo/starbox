@@ -36,7 +36,7 @@ is ad-hoc signed only) with no automatic updater.
 Prebuilt packages for macOS, Windows, and Linux (`.dmg`/`.app.zip`, `x64`
 NSIS `.exe`, `amd64`/`arm64` `.deb` and `.AppImage`, plus `SHA256SUMS.txt`)
 are attached to GitHub Releases. If no release is listed yet, build from
-source with Rust 1.89 or later from `rustup.rs` (the desktop build also needs `python3` and
+source with Rust 1.89 or later from `rustup.rs` (desktop needs Rust 1.92+, `python3`, and
 platform build tools):
 
 ```bash
@@ -194,6 +194,13 @@ newer version tag counts as an update. The check reads the latest release
 of `Rxngo/starbox` through the GitHub API. Without a saved token it counts
 against the unauthenticated rate limit.
 
+In the desktop app, choose **Download and Install** to save pending catalog
+changes, download the package for your system, verify its signature and
+version, and restart StarBox. Keep the app open until it restarts. Your OS
+may request permission to install. The browser version uses the release
+page. Desktop builds from v2.22.0 and earlier also need a manual upgrade
+to the first release that includes the updater.
+
 ## CLI and MCP
 
 The binary is `target/release/starbox` after `cargo build --release` (or
@@ -282,8 +289,15 @@ such as `v2.22.0`. The tag must match the version in `Cargo.toml`,
 `desktop/src-tauri/Cargo.toml`, and `desktop/src-tauri/tauri.conf.json`.
 The workflow builds macOS, Windows, and Linux packages and publishes them
 with `SHA256SUMS.txt`. Builds are not notarized or signed with a
-developer certificate (the macOS app is ad-hoc signed only), and there is
-no automatic updater.
+developer certificate (the macOS app is ad-hoc signed only).
+
+The desktop updater uses separate Tauri signatures. The release workflow
+requires the GitHub Actions secret `TAURI_SIGNING_PRIVATE_KEY` matching the
+public key in `desktop/src-tauri/tauri.conf.json`. Keep the private key backed
+up outside the repository. Replacing the public key would strand installed
+copies that trust the old key. Each versioned release includes `latest.json`
+with signed package entries for macOS, Windows, and Linux (AppImage and
+Debian). The macOS updater uses the additional `.app.tar.gz` archive.
 
 ## License
 

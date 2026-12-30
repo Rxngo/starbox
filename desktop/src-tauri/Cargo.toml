@@ -9,8 +9,10 @@ license = "MIT"
 [workspace]
 
 [dependencies]
+serde_json = "1"
 starbox = { path = "../.." }
 tauri = { version = "2", features = [] }
+tauri-plugin-updater = "2.14.1"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

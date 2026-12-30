@@ -2872,8 +2872,37 @@ $("restoreBtn").onclick = openRestoreDialog;
 // ---------- Updates ----------
 // Checks GitHub Releases through the local server. Startup runs one silent
 // check and shows a toast when a newer release exists; Actions → Updates…
-// runs the same check on demand and shows release notes and the release link.
+// runs the same check on demand. Only the desktop shell can install updates.
 let updateInfo = null, updateBusy = false, updateToasted = "";
+let installingUpdate = false, installMessage = "";
+function canInstallUpdate(){
+  return !!(API_TOKEN && window.__TAURI__?.core?.invoke && window.__TAURI__.core.Channel);
+}
+async function installUpdate(){
+  if(installingUpdate || updateBusy || !updateInfo?.update_available || !canInstallUpdate()) return;
+  const version = updateInfo.latest;
+  installingUpdate = true;
+  installMessage = "Saving changes…";
+  renderUpdateDialog();
+  try{
+    if(loadInFlight || syncingLists || restoreBusy || !(await flushStateBeforeRestore()))
+      throw new Error("Finish outstanding changes or resolve the save conflict before updating.");
+    saveWorkspace();
+    const progress = new window.__TAURI__.core.Channel();
+    const status = $("installStatus");
+    status.textContent = "Downloading StarBox " + version + "…";
+    progress.onmessage = value => {
+      status.textContent = value === 101 ? "Installing and restarting…" :
+        value === 100 ? "Verifying signature…" : "Downloading… " + value + "%";
+    };
+    await window.__TAURI__.core.invoke("install_update", {token:API_TOKEN, version, progress});
+  }catch(e){
+    installingUpdate = false;
+    installMessage = e.message || String(e);
+    renderUpdateDialog();
+    $("updateInstall")?.focus();
+  }
+}
 function isUpdateDialogOpen(){
   const box = $("updateDialog");
   return !!box && box.classList.contains("on");
@@ -2935,10 +2964,28 @@ function renderUpdateDialog(){
   }else{
     status.textContent = "Checking for updates…";
   }
+  $("updateClose").disabled = installingUpdate;
+  const installable = info?.update_available && canInstallUpdate();
+  if(installable){
+    const message = add("p", "update-status", installMessage || "StarBox will verify the download, install it, and restart.");
+    message.id = "installStatus";
+    message.setAttribute("role","status");
+    if(installMessage && !installingUpdate) message.classList.add("err");
+  }
   const actions = add("div", "update-actions");
+  if(installable){
+    const install = document.createElement("button");
+    install.className = "btn small";
+    install.id = "updateInstall";
+    install.textContent = installingUpdate ? "Updating…" : "Download and Install";
+    install.disabled = installingUpdate || updateBusy;
+    install.onclick = installUpdate;
+    actions.appendChild(install);
+    if(installingUpdate) return;
+  }
   if(link){
     const a = document.createElement("a");
-    a.className = info && info.update_available ? "btn small" : "btn ghost small";
+    a.className = !installable && info && info.update_available ? "btn small" : "btn ghost small";
     a.href = link;
     a.target = "_blank";
     a.rel = "noopener";
@@ -2968,9 +3015,10 @@ function openUpdateDialog(){
   renderUpdateDialog();
   checkForUpdates({manual: true});
 }
-function closeUpdateDialog(){ closeModal($("updateDialog")); }
+function closeUpdateDialog(){ if(!installingUpdate) closeModal($("updateDialog")); }
 async function checkForUpdates(opts = {}){
-  if(updateBusy) return;
+  if(updateBusy || installingUpdate) return;
+  installMessage = "";
   if(!opts.manual && !API_TOKEN) return;
   updateBusy = true;
   if(isUpdateDialogOpen()) renderUpdateDialog();

@@ -122,6 +122,47 @@ class BrowserTests(unittest.TestCase):
         p.click("#triageCloseTop")
         expect(p.locator("#triage")).to_be_hidden()
 
+    def test_desktop_update_and_browser_fallback(self):
+        self.replies["/api/update"] = {
+            "current": "2.22.0", "latest": "2.23.0", "update_available": True,
+            "url": "https://github.com/Rxngo/starbox/releases/tag/v2.23.0",
+            "notes": "Improved project search and keyboard navigation.",
+        }
+        self.start(catalog())
+        p = self.page
+        p.click("#toast .toast-action")
+        expect(p.locator("#updateCheck")).to_be_enabled()
+        expect(p.locator("#updateInstall")).to_have_count(0)
+        expect(p.locator("#updateBody a")).to_have_attribute("href", self.replies["/api/update"]["url"])
+        p.evaluate("""() => {
+            window.calls = [];
+            window.__TAURI__ = {core: {
+                Channel: class {},
+                invoke: (name, {version, token, progress}) => new Promise((resolve,reject) => {
+                    calls.push([name,version,token === API_TOKEN]);
+                    progress.onmessage(42);
+                    window.failUpdate = () => reject("Signature verification failed.");
+                })
+            }};
+            conflict = true;
+            renderUpdateDialog();
+        }""")
+        p.click("#updateInstall")
+        expect(p.locator("#installStatus")).to_contain_text("save conflict")
+        self.assertEqual(p.evaluate("calls"), [])
+        p.evaluate("conflict = false")
+        p.click("#updateInstall")
+        expect(p.locator("#installStatus")).to_contain_text("42%")
+        p.keyboard.press("Escape")
+        expect(p.locator("#updateClose")).to_be_disabled()
+        self.assertEqual(p.evaluate("calls"), [["install_update", "2.23.0", True]])
+        p.evaluate("failUpdate()")
+        expect(p.locator("#installStatus")).to_contain_text("Signature verification failed.")
+        expect(p.locator("#updateInstall")).to_be_enabled()
+        expect(p.locator("#updateClose")).to_be_enabled()
+        p.click("#updateClose")
+        expect(p.locator("#updateDialog")).to_be_hidden()
+
     def test_update_toast_colors(self):
         self.replies["/api/update"] = {"latest": "3.0.0", "update_available": True}
         self.start(None)

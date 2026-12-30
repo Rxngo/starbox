@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-install-update"
+description = "Install a signed StarBox release from the main window."
+commands.allow = ["install_update"]

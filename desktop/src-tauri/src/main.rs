@@ -3,6 +3,8 @@
 //! ~/.starbox exactly as before.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod update;
+
 use std::sync::mpsc;
 use std::time::Duration;
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
@@ -232,6 +234,9 @@ fn main() {
     let reopen_url = setup_url.clone();
 
     tauri::Builder::default()
+        .manage(update::Installer::new(port, api_token))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![update::install_update])
         .setup(move |app| {
             let menu = build_menu(app)?;
             app.set_menu(menu)?;

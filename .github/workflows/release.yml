@@ -60,6 +60,13 @@ jobs:
           mkdir -p release
           cp "${dmgs[0]}" "release/StarBox_${version}_universal.dmg"
           ditto -c -k --keepParent "$app" "release/StarBox_${version}_universal.app.zip"
+          COPYFILE_DISABLE=1 tar -czf "release/StarBox_${version}_universal.app.tar.gz" -C "$bundle/macos" StarBox.app
+
+      - name: Sign updater packages
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: bash .github/scripts/sign-updates.sh release/*.app.tar.gz
 
       - name: Upload release files
         uses: actions/upload-artifact@v7
@@ -93,6 +100,12 @@ jobs:
           fi
           mkdir -p release
           cp "${installers[0]}" "release/StarBox_${version}_x64-setup.exe"
+
+      - name: Sign updater packages
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: bash .github/scripts/sign-updates.sh release/*-setup.exe
 
       - name: Upload release files
         uses: actions/upload-artifact@v7
@@ -150,6 +163,12 @@ jobs:
           cp "${debs[0]}" "release/StarBox_${version}_${{ matrix.arch }}.deb"
           cp "${appimages[0]}" "release/StarBox_${version}_${{ matrix.arch }}.AppImage"
 
+      - name: Sign updater packages
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: bash .github/scripts/sign-updates.sh release/*.AppImage release/*.deb
+
       - name: Upload release files
         uses: actions/upload-artifact@v7
         with:
@@ -164,6 +183,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check out release scripts
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
       - name: Download release files
         uses: actions/download-artifact@v8
         with:
@@ -175,7 +199,11 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
+          python3 .github/scripts/update_manifest.py "$version"
+          rm release/*.sig
           files=(
+            "latest.json"
+            "StarBox_${version}_universal.app.tar.gz"
             "StarBox_${version}_universal.dmg"
             "StarBox_${version}_universal.app.zip"
             "StarBox_${version}_x64-setup.exe"

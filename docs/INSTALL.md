@@ -39,11 +39,19 @@ The packages are not notarized or signed with a developer certificate.
 - **Linux (AppImage):** make it executable with
   `chmod +x StarBox_<version>_amd64.AppImage`, then run it.
 
+### Updating an installed app
+
+Open **Actions → Updates…** and choose **Download and Install**. StarBox
+checks the package signature before installing and restarting. If you only
+see **Open Release Page** in an older desktop build, install the newer
+package from GitHub once to enable in-app updates. Use the DMG or ZIP on
+macOS for manual installation. The tar archive is for the updater.
+
 ## 2. Desktop app from source
 
 Prerequisites:
 
-- Rust 1.89 or later from `rustup.rs` (`cargo` and `rustc`). The first build downloads the
+- Rust 1.92 or later from `rustup.rs` (`cargo` and `rustc`). The first build downloads the
   crates in `Cargo.lock`.
 - `python3`, used to generate the app icon.
 - Tauri CLI v2. `build-desktop.sh` installs it on the first run if it is
