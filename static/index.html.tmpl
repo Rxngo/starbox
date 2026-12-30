@@ -24,13 +24,13 @@
     --chrome:rgba(18,18,19,.86);
     --line:rgba(237,255,255,.1);
     --text:#edffff; --secondary:#b6c4c4; --muted:#8d9595;
-    --accent:#ed8241; --accent-text:var(--accent);
+    --accent:#f2c230; --accent-text:var(--accent);
     /* Shared effect and state tokens. Dark sets the values; the light theme
        below overrides only tokens, never single rules. */
     --selection-bg:var(--accent); --selection-fg:#111113;
-    --btn-bg:#ed8241; --btn-fg:#111113; --btn-border:rgba(17,17,19,.28);
+    --btn-bg:#ffffff; --btn-fg:#111113; --btn-border:rgba(17,17,19,.28);
     --btn-shadow:inset 0 1px 0 rgba(255,255,255,.12);
-    --btn-hover-bg:#ef9158; --btn-hover-fg:#111113;
+    --btn-hover-bg:#e4e4e7; --btn-hover-fg:#111113;
     --btn-danger-fg:#ff8f87; --btn-danger-hover-bg:rgba(255,95,87,.14);
     --wash:rgba(237,255,255,.06); --cat-hover-bg:rgba(237,255,255,.06);
     --line-hover:rgba(237,255,255,.18); --card-hover-line:rgba(237,255,255,.18);
@@ -38,8 +38,8 @@
     --edge-hi:rgba(255,255,255,.08);
     --seg-on-bg:var(--raised); --seg-on-shadow:inset 0 1px 0 var(--edge-hi);
     --lead-ring:inset 0 0 0 1px rgba(255,255,255,.6); --lead-tint:transparent;
-    --picked-line:rgba(237,130,65,.55); --picked-pick-bg:rgba(237,130,65,.18);
-    --picked-pick-line:rgba(237,130,65,.6);
+    --picked-line:rgba(242,194,48,.55); --picked-pick-bg:rgba(242,194,48,.18);
+    --picked-pick-line:rgba(242,194,48,.6);
     --toast-ok-border:rgba(76,195,138,.45); --toast-ok-fg:#4cc38a;
     --error-border:rgba(229,72,77,.4);
     --health-ok:#4cc38a; --health-quiet:#d8a13a; --health-bad:#e5484d;
@@ -80,7 +80,6 @@
 
   .logo{font-size:17px;font-weight:500}
   .tag{margin-right:4px;color:var(--muted);font-size:13px}
-  .spacer{flex:1}
 
   body.has-catalog .hint{display:none}
   .tabs{display:inline-flex;gap:2px;background:var(--deep);border:1px solid var(--line);
@@ -116,12 +115,12 @@
     transition:background 140ms var(--ease),color 140ms var(--ease),transform 140ms var(--ease)}
   .btn:hover{background:var(--btn-hover-bg);color:var(--btn-hover-fg);text-decoration:none}
   .btn:active{transform:scale(.98)}
-  .btn.danger{color:var(--btn-danger-fg)}
-  .btn.danger:hover{background:var(--btn-danger-hover-bg)}
   .btn.ghost{background:var(--raised);color:var(--text);border:1px solid var(--line);
     box-shadow:none}
   .btn.ghost:hover{background:var(--hover-raised)}
   .btn.ghost:active{background:var(--raised)}
+  .btn.danger{color:var(--btn-danger-fg)}
+  .btn.danger:hover{background:var(--btn-danger-hover-bg)}
   .btn.small{height:32px;padding:0 14px}
   .btn:disabled{opacity:.5;cursor:default;transform:none;pointer-events:none}
   .hint{color:var(--muted);font-size:13px;margin-top:12px}
@@ -164,12 +163,10 @@
     background-repeat:no-repeat;background-position:12px center;background-size:16px 16px}
   #search::-webkit-search-cancel-button{-webkit-appearance:none;width:16px;height:16px;cursor:pointer;
     background:var(--icon-clear) center/11px no-repeat}
-  .stats{color:var(--muted);font-size:13px;font-family:var(--mono);margin-bottom:16px}
-  .stats b{color:var(--secondary);font-weight:500}
-  /* Equal row tracks keep every card the same height, even when some cards
-     have topic chips or notes and others do not. */
-  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(308px,100%),1fr));gap:16px;
-    grid-auto-rows:1fr}
+  .stats{color:var(--muted)}
+  .stats b{color:var(--secondary);font:500 12px var(--mono);font-variant-numeric:tabular-nums}
+  /* Align cards within each row without stretching the entire catalog to the longest note. */
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(308px,100%),1fr));gap:16px}
   @media(min-width:1500px){.grid{grid-template-columns:repeat(auto-fill,minmax(320px,1fr))}}
   .grid.list{grid-template-columns:minmax(0,1fr);gap:12px;grid-auto-rows:auto}
   .grid.list .card{padding:16px;gap:8px;contain-intrinsic-block-size:auto 180px}
@@ -192,7 +189,8 @@
   .card .name{font-weight:500;font-size:16px;line-height:20px;word-break:break-word;
     background:none;border:0;color:var(--text);padding:0;cursor:pointer;text-align:left;display:block}
   .card .name:hover{text-decoration:underline;text-underline-offset:3px}
-  .card .owner{color:var(--muted);font-size:13px;line-height:20px}
+  .card .top > div:not(.avatar){min-width:0}
+  .card .owner{overflow-wrap:anywhere;color:var(--muted);font-size:13px;line-height:20px}
   .badge .near{color:var(--muted)}
   .badge{margin-left:auto;flex:0 1 auto;min-width:0;max-width:60%;overflow:hidden;text-overflow:ellipsis;
     color:var(--muted);font-size:12px;line-height:16px;white-space:nowrap;align-self:flex-start;padding-top:2px}
@@ -202,6 +200,7 @@
   .card mark{background:var(--selection-bg);color:var(--selection-fg);border-radius:3px;
     padding:0 1px;font-weight:inherit}
   .matchwhy{color:var(--muted);font-size:12px;line-height:16px}
+  .topic,.ptag{max-width:100%;overflow:hidden;white-space:nowrap}
   .topics{display:flex;flex-wrap:wrap;gap:8px}
   .topic{font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:6px;
     height:24px;padding:0 8px;display:inline-flex;align-items:center;cursor:pointer;background:none;
@@ -234,7 +233,7 @@
     background:#c22f2f;
     border:1px solid #c22f2f;color:#fff;padding:12px 20px;
     border-radius:12px;max-width:min(680px,92vw);font-size:14px;z-index:50;display:none}
-  .toast.ok{background:#1f7a4d;border-color:#1f7a4d;color:#fff}
+  .toast.ok{width:max-content;background:#1f7a4d;border-color:#1f7a4d;color:#fff}
   .toast .toast-action{margin-left:14px;background:none;border:0;color:inherit;
     font:inherit;font-weight:500;text-decoration:underline;cursor:pointer;padding:0}
   .loading{text-align:center;color:var(--muted);padding:48px;font-size:14px}
@@ -279,7 +278,8 @@
   .triage.on{display:flex}
   .triage-card{background:var(--card);border:1px solid var(--line);border-radius:16px;
     width:min(640px,100%);max-height:92dvh;overflow-y:auto;padding:24px}
-  .triage-card h2{font-size:26px;line-height:32px;font-weight:500;margin:0 0 4px}
+  .triage-card,.drawer{overflow-wrap:anywhere}
+  .triage-card h2{font-size:22px;line-height:28px;font-weight:500;margin:0 0 4px}
   .triage-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
   .triage-head h2{margin:0}
   .triage .progress{height:4px;background:var(--raised);border-radius:2px;margin:16px 0}
@@ -293,14 +293,21 @@
   .triage .sub{color:var(--muted);font-size:13px;line-height:18px}
   .triage .sub.mono{font-family:var(--mono)}
   .triage .topics{margin-top:12px}
+  #triage .desc-full,#catReview .desc-full{margin-top:12px}
+  #triage .status-actions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+  #triage .status-actions .btn{padding:0 8px}
+  .triage .queue-nav{margin-top:8px}
+  .queue-nav .btn:first-child{margin-right:auto}
+  @media(max-width:640px){
+    #triage .status-actions{grid-template-columns:repeat(2,minmax(0,1fr))}
+    #triage .actions .btn,#catReview .queue-nav .btn{flex:1;white-space:normal;line-height:16px;padding:0 4px}
+  }
   #catReview .catcall{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-top:16px}
   #catReview .catcall>div{background:var(--raised);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-width:0}
   #catReview .catcall .k{display:block;color:var(--muted);font-size:12px;line-height:16px}
   #catReview .catcall .v{display:block;color:var(--text);font-size:15px;font-weight:500;line-height:20px;overflow-wrap:anywhere}
   #catReview .actions select{width:auto;flex:1 1 150px;min-width:0;max-width:100%}
   #catReview .actions .btn{white-space:normal;max-width:100%;height:auto;min-height:40px;padding:6px 14px;line-height:20px}
-  #catReview .actions+.actions{margin-top:8px}
-  #catReview #crExit{margin-left:auto}
   .star{color:var(--accent-text)}
   .showmore{display:block;margin:24px auto 0}
   .badge-count[hidden]{display:none}
@@ -361,14 +368,15 @@
   .bulkbar.on{display:flex}
   .bulkbar .count{font-family:var(--mono);font-size:13px;line-height:16px;color:var(--secondary);padding:0 8px;white-space:nowrap}
   .bulkbar select,.bulkbar input{height:32px;width:auto;font-size:14px;padding:0 12px}
-  .bulkbar select{padding-right:30px;background-position:right 10px center}
+  .bulkbar select{max-width:100%;padding-right:30px;background-position:right 10px center}
   .bulkbar .btn.small{padding:0 12px}
   .card .pick{position:absolute;top:16px;right:16px;width:24px;height:24px;
     border-radius:6px;border:1px solid var(--line);background:var(--deep);
     display:none;align-items:center;justify-content:center;color:var(--accent-text);
     z-index:2}
   body.selecting .card .pick{display:flex}
-  body.selecting .card .catlabel{visibility:hidden}
+  body.selecting .card .catlabel{display:none}
+  body.selecting .card .top{padding-right:32px}
   .card{position:relative}
   .card.picked{border-color:var(--picked-line)}
   .card.picked .pick{background:var(--picked-pick-bg);border-color:var(--picked-pick-line)}
@@ -389,7 +397,6 @@
     .tag{display:none}
     header .btn.ghost{padding:0 10px}
     .stats{word-break:break-word}
-    .drawer{padding:20px 16px}
     .row{flex-wrap:wrap}
     .row .btn{flex:1}
   }
@@ -499,6 +506,13 @@
   .token-note{margin:8px 0 0;font-size:12px;line-height:17px;color:var(--muted)}
   .token-note b{color:var(--secondary);font-weight:500}
   .token-label{display:block;margin:0 0 6px;font-size:12px;line-height:17px;font-weight:500;color:var(--secondary)}
+  .token-field{position:relative}
+  #token{padding-right:42px}
+  #tokenShow{position:absolute;right:0;top:0;width:40px;height:40px;display:grid;place-items:center;
+    padding:0;border:0;background:transparent;color:var(--muted);cursor:pointer;outline-offset:-4px}
+  #tokenShow:hover,#tokenShow:focus-visible{color:var(--text)}
+  #token[type=password] + #tokenShow .eye-slash{display:none}
+  #tokenSave:disabled.is-saved{opacity:1}
   .token-msg{margin-top:8px;font-size:12px;line-height:17px;color:var(--muted)}
   .token-msg:empty{display:none}
   .token-msg.ok{color:var(--toast-ok-fg)}
@@ -525,10 +539,10 @@
      .content shrink to the window so .scroll gets a bounded height and scrolls. */
   .content{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--bg)}
   .topbar{height:auto;min-height:64px;padding:12px var(--content-pad);display:flex;align-items:center;gap:8px;
-    flex-wrap:wrap;border-bottom:1px solid var(--line);position:relative;z-index:30;
+    border-bottom:1px solid var(--line);position:relative;z-index:30;
     background:var(--chrome);backdrop-filter:blur(20px);
     -webkit-backdrop-filter:blur(20px)}
-  .titleblock{min-width:0}
+  .titleblock{flex:1;min-width:0}
   .titleblock h1{font-size:17px;font-weight:500;margin:0;line-height:20px;
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .titleblock .stats{margin:0;font-size:12px;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -552,13 +566,14 @@
     border-bottom:1px solid var(--line);
     background:var(--chrome);backdrop-filter:blur(20px);
     -webkit-backdrop-filter:blur(20px)}
-  .filterbar select{width:auto;max-width:100%}
+  .filter-options,.filter-actions{display:flex;gap:8px;max-width:100%}
+  .filter-options{flex:1 0 auto}
+  .filter-actions{flex-wrap:wrap;margin-left:auto}
+  .filterbar select{width:auto;min-width:0;max-width:100%}
   .filterbar .btn{padding:0 12px}
   .scroll{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:20px var(--content-pad) 40px;animation:rise 400ms var(--ease)}
   .scroll:focus{outline:none;border-radius:0}
   .scroll footer{border:0;text-align:center;padding:24px 0 0;font-size:12px;line-height:16px}
-  .grid{gap:16px}
-  .card{border-radius:14px;padding:20px}
   .empty{border:0;padding:88px 24px 64px}
   .empty .glyph{width:72px;height:72px;margin:0 auto 20px;border-radius:18px;
     background:var(--raised);border:1px solid var(--line);
@@ -579,13 +594,15 @@
   }
   @media(max-width:1400px){.topbar #search{width:190px}}
   @media(max-width:1180px){
-    .titleblock{flex:0 1 auto}
     .topbar #search{width:176px}
-    .filterbar{gap:6px}
-    .filterbar select{padding-right:30px;background-position:right 8px center}
+    .filterbar select{flex:1;padding-right:30px;background-position:right 8px center}
+    .filterbar #sort{flex:1.6}
+    .filter-actions{width:100%}
+    .filter-actions .btn{flex:1 0 auto}
     .filterbar .btn{padding:0 10px}
   }
   @media(max-width:860px){
+    :root{--content-pad:16px}
     body{height:auto;overflow:auto}
     .window{grid-template-columns:1fr;grid-template-rows:auto;height:auto}
     .sidebar{border-right:0;border-bottom:1px solid var(--line);overflow:visible;padding:16px;min-width:0}
@@ -593,8 +610,8 @@
     .sidebar .importer,body.has-catalog .sidebar .importer{padding-bottom:16px}
     .side-foot{display:none}
     .content{min-height:0;overflow:visible}
-    .topbar #search{flex:1 1 180px;width:auto}
-    .scroll{overflow:visible;overscroll-behavior:auto;padding:16px 16px 40px}
+    .topbar #search{width:152px}
+    .scroll{overflow:visible;overscroll-behavior:auto;padding:16px var(--content-pad) 40px}
     #cats{display:flex;overflow-x:auto;gap:6px;padding-bottom:6px;scrollbar-width:none;min-width:0}
     #cats::-webkit-scrollbar{display:none}
     #cats .catwrap{flex:none}
@@ -603,18 +620,25 @@
     #cats .catdel{display:none}
     .sidebar select{width:100%}
   }
-  @media(max-width:560px){
-    :root{--content-pad:16px}
+  @media(max-width:640px){
     .titleblock{flex:1 1 100%}
     .titleblock .stats{white-space:normal}
     .topbar{flex-wrap:wrap}
-    .topbar .spacer{display:none}
     .topbar .tb-search{flex:1 1 180px;min-width:0}
     .topbar #search{flex:1 1 auto;width:auto;min-width:0}
-    .filterbar select{flex:1 1 140px}
-    .filterbar .btn{flex:1}
-    .filterbar .spacer{display:none}
+    .filter-options,.filter-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+    .filter-options select,.filter-options .viewtoggle{width:100%}
+    .filter-actions .btn{min-width:0;padding:0 8px;white-space:normal;line-height:16px}
+    .filterbar #sort{padding-left:8px;padding-right:24px;background-position:right 4px center}
+    .card{padding:16px}
+    .triage{padding:12px}
+    .triage-card,.drawer{padding:16px}
+    .drawer .close{top:16px;right:16px}
     .empty{padding:56px 16px 40px}
+  }
+
+  @media(max-width:360px){
+    .topbar #search{background-image:none;padding-left:8px}
   }
 
   /* ===== v2.8: help sheet, load error, bulk-bar wrap, toast offset ===== */
@@ -622,6 +646,7 @@
   #helpBtn .ico{margin-left:0;width:20px;height:20px}
   #themeBtn{width:40px;flex:none;padding:0;justify-content:center}
   #themeBtn .ico{margin-left:0;width:16px;height:16px}
+  body.bulkbar-on .scroll{padding-bottom:calc(44px + var(--bulkbar-h,56px))}
   body.bulkbar-on .toast{bottom:calc(36px + var(--bulkbar-h,56px))}
   .loaderror{background:var(--card);border:1px solid var(--error-border);
     border-radius:12px;padding:14px 16px;margin-bottom:16px;font-size:14px;
@@ -716,6 +741,10 @@
     --accent:#855600;
     --selection-bg:#f2c230; --selection-fg:#18181b;
     --btn-bg:#1b1b1f; --btn-fg:#f7f7f8;
+    --btn-hover-bg:#35353b; --btn-hover-fg:#fff;
+    --btn-danger-fg:var(--danger); --btn-danger-hover-bg:rgba(180,35,24,.1);
+    --picked-line:rgba(133,86,0,.55); --picked-pick-bg:rgba(133,86,0,.12);
+    --picked-pick-line:rgba(133,86,0,.6);
     --wash:rgba(17,17,19,.06); --cat-hover-bg:rgba(17,17,19,.05);
     --line-hover:rgba(17,17,19,.24); --card-hover-line:rgba(17,17,19,.18);
     --topic-hover-line:rgba(17,17,19,.28);
@@ -770,14 +799,23 @@
         <p class="token-why">Optional and free. Raises GitHub's limit from 60 to 5,000 requests per hour, and turns on Sync Lists and Unstar. Stored only in this browser.</p>
         <ol class="token-steps">
           <li>
-            <a class="btn ghost small token-get" id="tokenGet" href="https://github.com/settings/tokens/new?scopes=user,public_repo&amp;description=StarBox" target="_blank" rel="noopener">Create a token on GitHub<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg></a>
+            <a class="btn ghost small token-get" id="tokenGet" href="https://github.com/settings/tokens/new?scopes=user,public_repo&amp;description=StarBox" target="_blank" rel="noopener">Create a Token on GitHub<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg></a>
             <p class="token-note">GitHub should open with the name <b>StarBox</b> filled in and the <b>user</b> and <b>public_repo</b> boxes ticked. If not, tick them. Click <b>Generate token</b> at the bottom (GitHub may ask for your password), then copy the token it shows. It stops working after 30 days; make a new one then.</p>
           </li>
           <li>
             <label class="token-label" for="token">Paste the token here</label>
-            <input type="password" id="token" placeholder="ghp_…" autocomplete="off" spellcheck="false">
+            <div class="token-field">
+              <input type="password" id="token" placeholder="ghp_…" autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off">
+              <button id="tokenShow" type="button" aria-label="Show token" title="Show token" aria-controls="token">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/>
+                  <circle cx="12" cy="12" r="3"/>
+                  <path class="eye-slash" d="M3 3l18 18"/>
+                </svg>
+              </button>
+            </div>
             <div class="row" style="margin-top:8px">
-              <button class="btn ghost" id="tokenShow" type="button">Show</button>
+              <button class="btn ghost" id="tokenSave" type="button" aria-live="polite">Save</button>
               <button class="btn ghost" id="tokenClear" type="button">Clear</button>
             </div>
           </li>
@@ -820,7 +858,6 @@
         <h1 id="viewTitle">All Projects</h1>
         <div class="stats" id="stats" aria-live="polite"></div>
       </div>
-      <div class="spacer" data-tauri-drag-region></div>
       <div class="tb-search">
         <label class="sr" for="search">Search projects</label><input type="search" id="search" placeholder="Search" autocomplete="off" spellcheck="false" title="Search projects ( / ) — operators like lang: cat: topic: -topic: stars:&gt;1000; press ? for the full list">
         <div class="tb-menu" id="fileMenu">
@@ -842,36 +879,39 @@
     </header>
 
     <div class="filterbar">
-      <select id="healthFilter" aria-label="Filter by project health" title="Filter by project health">
-        <option value="">All Health</option>
-        <option value="active">Active</option>
-        <option value="quiet">Quiet</option>
-        <option value="stale">Stale</option>
-        <option value="archived">Archived</option>
-      </select>
-      <select id="statusFilter" aria-label="Filter by your status" title="Filter by your status">
-        <option value="">All Statuses</option>
-        <option value="want">Want to Try</option>
-        <option value="using">Using It</option>
-        <option value="reference">Reference</option>
-        <option value="dead">Dead to Me</option>
-        <option value="none">No Status</option>
-      </select>
-      <select id="sort" aria-label="Sort projects">
-        <option value="stars">Sort: Most Stars</option>
-        <option value="starred">Sort: Recently Starred</option>
-        <option value="updated">Sort: Recently Updated</option>
-        <option value="name">Sort: Name A–Z</option>
-      </select>
-      <div class="viewtoggle" role="group" aria-label="View">
-        <button id="viewGrid" class="on" aria-pressed="true">Grid</button>
-        <button id="viewList" aria-pressed="false">List</button>
+      <div class="filter-options">
+        <select id="healthFilter" aria-label="Filter by project health" title="Filter by project health">
+          <option value="">All Health</option>
+          <option value="active">Active</option>
+          <option value="quiet">Quiet</option>
+          <option value="stale">Stale</option>
+          <option value="archived">Archived</option>
+        </select>
+        <select id="statusFilter" aria-label="Filter by your status" title="Filter by your status">
+          <option value="">All Statuses</option>
+          <option value="want">Want to Try</option>
+          <option value="using">Using It</option>
+          <option value="reference">Reference</option>
+          <option value="dead">Dead to Me</option>
+          <option value="none">No Status</option>
+        </select>
+        <select id="sort" aria-label="Sort projects">
+          <option value="stars">Most Stars</option>
+          <option value="starred">Last Starred</option>
+          <option value="updated">Last Updated</option>
+          <option value="name">Name A–Z</option>
+        </select>
+        <div class="viewtoggle" role="group" aria-label="View">
+          <button id="viewGrid" class="on" aria-pressed="true">Grid</button>
+          <button id="viewList" aria-pressed="false">List</button>
+        </div>
       </div>
-      <div class="spacer"></div>
-      <button class="btn ghost" id="changesBtn" title="Release feed and catalog changes">Changes<span class="badge-count" id="changesBadge" hidden></span></button>
-      <button class="btn ghost" id="triageBtn" title="Process un-annotated projects one by one (t)">Triage</button>
-      <button class="btn ghost" id="catReviewBtn" title="Review close category calls (c)">Fix Categories<span class="badge-count" id="catReviewCount" hidden></span></button>
-      <button class="btn ghost" id="selectBtn" aria-pressed="false">Select</button>
+      <div class="filter-actions">
+        <button class="btn ghost" id="changesBtn" title="Release feed and catalog changes">Changes<span class="badge-count" id="changesBadge" hidden></span></button>
+        <button class="btn ghost" id="triageBtn" title="Process un-annotated projects one by one (t)">Triage</button>
+        <button class="btn ghost" id="catReviewBtn" title="Review close category calls (c)">Fix Categories<span class="badge-count" id="catReviewCount" hidden></span></button>
+        <button class="btn ghost" id="selectBtn" aria-pressed="false">Select</button>
+      </div>
     </div>
 
     <main class="scroll" id="scroll" tabindex="0">
@@ -1568,8 +1608,10 @@ async function load(url, opts, commit){
   ["loadStars","loadList","loadSample"].forEach(id => $(id).disabled = true);
   if(!repos.length)
     $("results").innerHTML = '<div class="loading"><span class="spin"></span>Fetching from GitHub…</div>';
-  else
+  else{
+    $("stats").removeAttribute("title");
     $("stats").innerHTML = '<span class="spin"></span>Refreshing from GitHub…';
+  }
   try{
     const res = await apiFetch(url, opts);
     const data = await res.json();
@@ -1708,8 +1750,9 @@ function renderStats(shownCount){
   $("stats").innerHTML = repos.length
     ? "<b>" + shownCount + "</b> of <b>" + repos.length + "</b> projects" +
       (source ? " · " + esc(source) : "") +
-      " · " + repos.filter(r => persOf(r).status).length + " triaged"
+      " · <b>" + repos.filter(r => persOf(r).status).length + "</b> triaged"
     : (source ? "<b>0</b> projects · " + esc(source) : "No catalog loaded yet");
+  $("stats").title = $("stats").textContent;
 }
 // Show More adds only the next batch to the existing grid. Scrolling near
 // the end loads the next batch too, with the button kept as a fallback.
@@ -2303,7 +2346,7 @@ $("loadStars").onclick = () => loadStars();
 $("username").addEventListener("keydown", e => { if(e.key === "Enter") loadStars(); });
 $("loadList").onclick = () => loadList();
 $("loadSample").onclick = () => loadList(SAMPLE.join("\n"));
-let tokenTimer = null, tokenCheckTimer = null, tokenCheckSeq = 0;
+let tokenTimer = null, tokenCheckSeq = 0;
 function setTokenSummary(text){ $("tokenSummary").textContent = text; }
 function setTokenMsg(text, kind){
   const el = $("tokenMsg");
@@ -2344,26 +2387,52 @@ async function checkToken(){
     setTokenSummary("GitHub Token · Saved");
   }
 }
-function scheduleTokenCheck(){
-  tokenCheckSeq++; // invalidate any check still in flight for the old value
-  clearTimeout(tokenCheckTimer);
-  tokenCheckTimer = setTimeout(checkToken, 700);
+function setTokenSaved(saved){
+  $("tokenSave").textContent = saved ? "Saved" : "Save";
+  $("tokenSave").classList.toggle("is-saved", saved);
+  $("tokenSave").disabled = saved || !$("token").value.trim();
 }
+function saveToken(){
+  clearTimeout(tokenTimer);
+  tokenCheckSeq++;
+  const tok = $("token").value.trim();
+  try{
+    if(tok) localStorage.setItem("starbox.token", tok);
+    else localStorage.removeItem("starbox.token");
+  }catch(_){
+    setTokenSaved(false);
+    setTokenSummary("GitHub Token · Storage Error");
+    setTokenMsg(tok ? "Could not save the token in this browser. Check browser storage and try again."
+                    : "Could not remove the saved token. Try Clear again.", "err");
+    return false;
+  }
+  setTokenSaved(!!tok);
+  checkToken();
+  return true;
+}
+$("tokenSave").onclick = saveToken;
+$("token").addEventListener("keydown", e => {
+  if(e.key === "Enter" && !$("tokenSave").disabled) saveToken();
+});
 $("token").addEventListener("input", () => {
   clearTimeout(tokenTimer);
-  tokenTimer = setTimeout(() => store("starbox.token", $("token").value.trim()), 350);
-  scheduleTokenCheck();
+  tokenCheckSeq++;
+  setTokenSaved(false);
+  setTokenMsg("");
+  setTokenSummary("GitHub Token · Editing");
+  tokenTimer = setTimeout(saveToken, 700);
 });
-$("tokenShow").onclick = () => {
-  const t = $("token"), show = t.type === "password";
-  t.type = show ? "text" : "password";
-  $("tokenShow").textContent = show ? "Hide" : "Show";
-};
+function setTokenVisible(visible){
+  $("token").type = visible ? "text" : "password";
+  const button = $("tokenShow");
+  button.title = visible ? "Hide token" : "Show token";
+  button.setAttribute("aria-label", button.title);
+}
+$("tokenShow").onclick = () => setTokenVisible($("token").type === "password");
 $("tokenClear").onclick = () => {
-  clearTimeout(tokenTimer); clearTimeout(tokenCheckTimer); tokenCheckSeq++;
-  $("token").value = ""; store("starbox.token", "");
-  if($("token").type === "text"){ $("token").type = "password"; $("tokenShow").textContent = "Show"; }
-  setTokenMsg(""); setTokenSummary("GitHub Token (Optional)");
+  $("token").value = "";
+  setTokenVisible(false);
+  saveToken();
 };
 let searchTimer = null;
 $("search").addEventListener("input", () => {
@@ -2968,13 +3037,12 @@ $("oauthBtn").onclick = async () => {
         if(gen !== oauthGen) return;
         if(d.error){ oauthErr(d.error); $("oauthBtn").disabled = false; return; }
         if(d.status === "ok"){
-          clearTimeout(tokenTimer); clearTimeout(tokenCheckTimer); tokenCheckSeq++;
+          setTokenVisible(false);
           $("token").value = d.token;
-          store("starbox.token", d.token);
+          const saved = saveToken();
           hint.textContent = ""; hint.className = "token-msg";
-          checkToken();
           $("oauthBtn").disabled = false;
-          toast("GitHub connected. The token is saved in this browser.", true);
+          if(saved) toast("GitHub connected. The token is saved in this browser.", true);
           return;
         }
         if(d.status === "denied"){ oauthErr("Connection denied on GitHub."); $("oauthBtn").disabled = false; return; }
@@ -4014,19 +4082,20 @@ function renderTriage(){
     '<p class="desc-full">' + esc(r.description || "No description on GitHub.") + "</p>" +
     (r.topics.length ? '<div class="topics">' +
       r.topics.slice(0,6).map(t => '<span class="topic" style="cursor:default">' + esc(t) + "</span>").join("") + "</div>" : "") +
-    '<div class="actions">' +
+    '<div class="actions status-actions">' +
       Object.entries(STATUSES).map(([k,v],i) =>
         '<button class="btn ghost" data-triage-status="' + k + '">' + (i+1) + " · " + v + "</button>").join("") +
-      '<button class="btn ghost" id="triageSkip">Skip</button>' +
+    '</div><div class="actions queue-nav">' +
+      '<button class="btn ghost" id="triageBack"' + (triageIdx ? "" : " disabled") + '>Back</button>' +
       '<button class="btn ghost" id="triageOpen">Details</button>' +
-      '<button class="btn ghost" id="triageExit">Exit</button>' +
+      '<button class="btn ghost" id="triageSkip">Skip</button>' +
     "</div>" +
     '<div class="keys"><b>1</b>–<b>4</b> status · <b>→</b>/<b>space</b> skip · <b>←</b> back · <b>esc</b> exit</div>' +
   "</div>";
   box.querySelectorAll("[data-triage-status]").forEach(b =>
     b.onclick = () => triageSet(b.dataset.triageStatus));
+  $("triageBack").onclick = () => { triageIdx--; renderTriage(); };
   $("triageSkip").onclick = () => { triageIdx++; renderTriage(); };
-  $("triageExit").onclick = closeTriage;
   $("triageCloseTop").onclick = closeTriage;
   $("triageOpen").onclick = () => { closeTriage(); openDrawer(r.full_name); };
   refocusTriageCard();
@@ -4158,11 +4227,10 @@ function renderCatReview(){
         others.map(c => '<option value="' + esc(c) + '">' + esc(c) + "</option>").join("") +
       "</select>" +
     "</div>" +
-    '<div class="actions">' +
+    '<div class="actions queue-nav">' +
       '<button class="btn ghost" id="crBack" type="button"' + (catIdx ? "" : " disabled") + ">Back</button>" +
-      '<button class="btn ghost" id="crSkip" type="button">Skip</button>' +
       '<button class="btn ghost" id="crDetails" type="button">Details</button>' +
-      '<button class="btn ghost" id="crExit" type="button">Exit</button>' +
+      '<button class="btn ghost" id="crSkip" type="button">Skip</button>' +
     "</div>" +
     '<div class="keys"><b>1</b> keep · <b>2</b> use suggestion · <b>→</b>/<b>space</b> skip · <b>←</b> back · <b>esc</b> exit</div>' +
   "</div>";
@@ -4171,7 +4239,6 @@ function renderCatReview(){
   $("crOther").onchange = e => { if(e.target.value) reviewSet(e.target.value); };
   $("crBack").onclick = catBack;
   $("crSkip").onclick = catSkip;
-  $("crExit").onclick = closeCatReview;
   $("crCloseTop").onclick = closeCatReview;
   $("crDetails").onclick = () => { closeCatReview(); openDrawer(r.full_name); };
   refocusCatCard();
@@ -4268,7 +4335,7 @@ const THEME_MAX_IMPORTED = 30;
 // Base colors for the two built-in themes (mirror :root and the light block).
 const THEME_BASE = {
   dark: {bg:"#121213", deep:"#0e0e0f", card:"#252526", raised:"#2d2d2d", text:"#edffff",
-    secondary:"#b6c4c4", muted:"#8d9595", accent:"#ed8241", btnBg:"#ed8241", btnFg:"#111113",
+    secondary:"#b6c4c4", muted:"#8d9595", accent:"#f2c230", btnBg:"#ffffff", btnFg:"#111113",
     danger:"#e08a8a"},
   light: {bg:"#f4f4f5", deep:"#ececef", card:"#ffffff", raised:"#e3e3e7", text:"#18181b",
     secondary:"#4a4c53", muted:"#5f6169", accent:"#855600", btnBg:"#1b1b1f", btnFg:"#f7f7f8",
@@ -4943,6 +5010,7 @@ setSourceInputs(catalogUser, catalogList);
 $("token").value = localStorage.getItem("starbox.token") || "";
 
 if(!API_TOKEN) showAuthHelp();
+setTokenSaved(!!$("token").value.trim());
 if($("token").value.trim()) checkToken();
 apiFetch("/api/oauth/status").then(r => r.json()).then(d => {
   if(d && d.configured) $("oauthRow").hidden = false;

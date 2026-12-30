@@ -92,6 +92,99 @@ class BrowserTests(unittest.TestCase):
             "buffer": json.dumps(data).encode(),
         })
 
+    def test_catalog_layout_and_triage_navigation(self):
+        self.start(catalog(6))
+        p = self.page
+        for width in (1440, 1024, 768, 390, 320):
+            with self.subTest(width=width):
+                p.set_viewport_size({"width": width, "height": 900})
+                layout = p.evaluate("""() => {
+                    const rect = selector => document.querySelector(selector).getBoundingClientRect();
+                    return {
+                        overflow: document.documentElement.scrollWidth - innerWidth,
+                        insets: ['#viewTitle', '#healthFilter', '.card'].map(s => rect(s).left),
+                        toolbar: ['#search', '#fileMenuBtn', '#helpBtn', '#themeBtn'].map(s => rect(s).top),
+                        heights: [...document.querySelectorAll('.filterbar select,.filter-actions button,.viewtoggle')]
+                            .map(el => el.getBoundingClientRect().height)
+                    };
+                }""")
+                self.assertEqual(layout["overflow"], 0)
+                self.assertEqual(len(set(layout["insets"])), 1)
+                self.assertEqual(len(set(layout["toolbar"])), 1)
+                self.assertEqual(set(layout["heights"]), {40})
+        p.click("#triageBtn")
+        expect(p.locator("#triageBack")).to_be_disabled()
+        first = p.inner_text("#triage h2")
+        p.click("#triageSkip")
+        expect(p.locator("#triage h2")).not_to_have_text(first)
+        p.click("#triageBack")
+        expect(p.locator("#triage h2")).to_have_text(first)
+        p.click("#triageCloseTop")
+        expect(p.locator("#triage")).to_be_hidden()
+
+    def test_update_toast_colors(self):
+        self.replies["/api/update"] = {"latest": "3.0.0", "update_available": True}
+        self.start(None)
+        popup = self.page.locator("#toast")
+        expect(popup).to_contain_text("3.0.0")
+        expect(popup).to_have_css("background-color", "rgb(31, 122, 77)")
+        expect(popup).to_have_css("color", "rgb(255, 255, 255)")
+        expect(popup.get_by_text("Details")).to_have_css("color", "rgb(255, 255, 255)")
+
+    def test_token_storage_failure(self):
+        self.start(None)
+        p = self.page
+        p.click("#tokenSummary")
+        p.evaluate("""() => {
+            const write = Storage.prototype.setItem;
+            Storage.prototype.setItem = function(key, value) {
+                if (key === 'starbox.token') throw new Error('quota');
+                return write.call(this, key, value);
+            };
+        }""")
+        self.replies["/api/token-check"] = lambda route: route.abort()
+        p.fill("#token", "fixture")
+        expect(p.locator("#tokenMsg")).to_contain_text("Could not save", timeout=1800)
+        expect(p.locator("#tokenSave")).to_be_enabled()
+        self.assertIsNone(p.evaluate("localStorage.getItem('starbox.token')"))
+
+    def test_token_visibility_toggle(self):
+        self.start(None)
+        p = self.page
+        p.click("#tokenSummary")
+        field = p.locator("#token")
+        field.fill("fixture")
+        expect(field).to_have_attribute("type", "password")
+        p.get_by_role("button", name="Show token").click()
+        expect(field).to_have_attribute("type", "text")
+        expect(field).to_have_value("fixture")
+        p.get_by_role("button", name="Hide token").press("Space")
+        expect(field).to_have_attribute("type", "password")
+        p.click("#tokenShow")
+        p.click("#tokenClear")
+        expect(field).to_have_attribute("type", "password")
+        expect(p.get_by_role("button", name="Show token")).to_be_visible()
+
+    def test_token_save_and_clear(self):
+        self.replies["/api/token-check"] = {"login": "amy", "can_lists": True, "can_unstar": True}
+        self.start(None)
+        p = self.page
+        p.click("#tokenSummary")
+        p.fill("#token", " fixture ")
+        p.click("#tokenSave")
+        expect(p.locator("#tokenSave")).to_have_text("Saved")
+        expect(p.locator("#tokenMsg")).to_contain_text("@amy")
+        p.reload()
+        p.click("#tokenSummary")
+        expect(p.locator("#token")).to_have_value("fixture")
+        expect(p.locator("#tokenSave")).to_have_text("Saved")
+        p.fill("#token", "replacement")
+        expect(p.locator("#tokenMsg")).not_to_contain_text("@amy")
+        p.click("#tokenClear")
+        p.wait_for_timeout(800)
+        self.assertFalse(p.evaluate("localStorage.getItem('starbox.token')"))
+        expect(p.locator("#tokenMsg")).to_be_empty()
+
     def test_close_before_first_note_reaches_disk(self):
         self.start(None)
         self.replies["/api/starred"] = catalog(200)
