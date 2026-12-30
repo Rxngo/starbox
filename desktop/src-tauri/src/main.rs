@@ -71,6 +71,7 @@ fn build_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> 
     menu = menu.item(&edit_menu);
 
     let mut view = SubmenuBuilder::new(app, "View")
+        .item(&item(app, "palette", "Quick Open…", Some("CmdOrCtrl+K"))?)
         .item(&item(app, "search", "Search", Some("CmdOrCtrl+F"))?)
         .separator()
         .item(&item(app, "grid", "Grid", Some("CmdOrCtrl+1"))?)

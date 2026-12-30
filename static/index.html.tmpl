@@ -81,7 +81,7 @@
   .logo{font-size:17px;font-weight:500}
   .tag{margin-right:4px;color:var(--muted);font-size:13px}
 
-  body.has-catalog .hint{display:none}
+  body.has-catalog .importer .hint{display:none}
   .tabs{display:inline-flex;gap:2px;background:var(--deep);border:1px solid var(--line);
     border-radius:10px;padding:3px;margin-bottom:16px;height:40px;align-items:center}
   .tabs button{background:none;color:var(--muted);border:0;height:32px;padding:0 14px;border-radius:7px;
@@ -765,6 +765,56 @@
   @media (prefers-contrast: more){
     html[data-theme=light]{--line:rgba(17,17,19,.34);--muted:#3f4148;--secondary:#202126}
   }
+  /* Sidebar shortcuts and card actions */
+  .side-row{display:flex;align-items:center;gap:4px;min-width:0}
+  .side-row .cat{min-width:0;flex:1}
+  .side-row .catname{text-align:left;min-width:0}
+  .tool{display:inline-flex;align-items:center;justify-content:center;flex:none;width:32px;height:32px;
+    padding:0;border:0;border-radius:8px;background:none;color:var(--secondary);cursor:pointer;position:relative}
+  .tool svg{width:16px;height:16px}
+  .tool:hover,.tool:focus-within{color:var(--text);background:var(--hover-raised)}
+  .tool[aria-pressed=true]{color:var(--accent-text)}
+  .tool[aria-pressed=true] svg{fill:currentColor}
+  .tool[data-tool=grip]{width:24px;cursor:grab;touch-action:none}
+  .side-row.drop{background:var(--wash);border-radius:8px;box-shadow:inset 0 0 0 1px var(--accent-text)}
+  #pins{max-height:224px;overflow:auto}
+  .card .meta{position:relative}
+  .quick{position:absolute;right:0;bottom:-8px;display:flex;align-items:center;gap:4px;
+    background:var(--card);border:1px solid var(--line);border-radius:12px;padding:3px;
+    opacity:0;pointer-events:none}
+  .card:hover .quick,.quick:focus-within{opacity:1;pointer-events:auto}
+  @media(hover:hover) and (pointer:fine){
+    body:not(.selecting) .card:hover .meta > span:not(:first-child),
+    .card .meta:focus-within > span:not(:first-child){opacity:0}
+  }
+  .quick select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;padding:0}
+  .quick .tool:has(:focus-visible){outline:2px solid var(--accent-text)}
+  @media(hover:none),(pointer:coarse){
+    .quick{position:static;opacity:1;pointer-events:auto;flex-basis:100%;justify-content:space-between;margin-top:8px}
+    .quick .tool,.side-row .tool,.side-row .tool[data-tool=grip]{height:40px;width:40px}
+  }
+  body.selecting .quick{display:none}
+  /* Quick Open and smart collections */
+  .palette-card{width:min(560px,100%);padding:12px}
+  .palette-head{display:flex;align-items:center;gap:8px}
+  #paletteResults{max-height:min(48dvh,440px);overflow:auto;margin-top:8px}
+  .palette-item{display:flex;align-items:center;justify-content:space-between;gap:12px;
+    padding:0 12px;height:40px;border-radius:8px;color:var(--text);cursor:pointer}
+  .palette-item span:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .palette-item span:last-child{flex:none;color:var(--muted);font-size:12px}
+  .palette-item:hover{background:var(--hover)}
+  .palette-item[aria-selected=true]{background:var(--raised);box-shadow:inset 3px 0 var(--accent-text)}
+  .palette-card .hint{margin:8px 12px 4px}
+  .collection-card{width:min(500px,100%)}
+  .collection-card label{display:block;font-size:13px;color:var(--secondary);margin:16px 0 4px}
+  .collection-card .actions{justify-content:flex-end}
+  #deleteCollection{margin-right:auto}
+  .collection-card .sub{margin-top:8px}
+  .collection-card textarea{height:80px;min-height:64px;resize:vertical}
+  .rule-picker{display:flex;gap:8px;margin-top:8px}
+  .rule-picker select{min-width:0}
+  #ruleJoin{width:92px;flex:none}
+  #deleteCollection[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -833,6 +883,7 @@
     </div>
 
     <nav aria-label="Categories and filters">
+      <section id="pinSection" hidden><h3>Pinned</h3><div id="pins"></div></section>
       <h3>Categories</h3>
       <div class="sharebar" id="sharebar" aria-hidden="true"></div>
       <div id="cats"></div>
@@ -843,7 +894,7 @@
       </div>
       <h3>Collections</h3>
       <div id="collections"></div>
-      <button class="newcat" id="saveCollection">+ Save Current Search</button>
+      <button class="newcat" id="saveCollection">+ Smart Collection</button>
       <h3>Language</h3>
       <label class="sr" for="langFilter">Language</label><select id="langFilter"><option value="">All Languages</option></select>
     </nav>
@@ -863,6 +914,7 @@
         <div class="tb-menu" id="fileMenu">
           <button class="btn ghost" id="fileMenuBtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="fileMenuList" title="Sync, export, and import actions">Actions<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
           <div class="tb-menu-list" id="fileMenuList" role="menu" aria-labelledby="fileMenuBtn" hidden>
+            <button type="button" role="menuitem" id="quickOpen">Quick Open…</button>
             <button type="button" role="menuitem" id="listsBtn" title="Mirror categories into native GitHub Lists (needs token with user scope)">Sync Lists</button>
             <button type="button" role="menuitem" id="mdBtn" title="Download as a Markdown awesome-list">Markdown</button>
             <button type="button" role="menuitem" id="exportBtn" title="Download this catalog as JSON">Export</button>
@@ -934,6 +986,38 @@
 <div class="inbox" id="inbox" role="dialog" aria-modal="true" aria-label="Changes"></div>
 <div class="triage" id="triage" role="dialog" aria-modal="true" aria-label="Triage queue"></div>
 <div class="triage" id="catReview" role="dialog" aria-modal="true" aria-label="Fix categories"></div>
+<div class="triage" id="palette" role="dialog" aria-modal="true">
+  <div class="triage-card palette-card">
+    <div class="palette-head">
+      <input id="paletteInput" type="text" role="combobox" aria-label="Quick Open" aria-expanded="true" aria-controls="paletteResults" aria-autocomplete="list" placeholder="Find projects, categories, or actions" autocomplete="off" spellcheck="false">
+      <button class="btn ghost small" id="paletteClose">Close</button>
+    </div>
+    <div id="paletteResults" role="listbox" aria-label="Results"></div>
+    <div class="hint" id="paletteHint" role="status"></div>
+  </div>
+</div>
+<div class="triage" id="collectionDialog" role="dialog" aria-modal="true">
+  <form class="triage-card collection-card" id="collectionForm">
+    <div class="triage-head"><h2 id="collectionTitle">Smart Collection</h2>
+      <button type="button" class="btn ghost small" id="collectionCancel">Cancel</button></div>
+    <label for="collectionPreset">Start With</label>
+    <select id="collectionPreset"></select>
+    <label for="collectionName">Name</label>
+    <input id="collectionName" type="text" maxlength="80" required autocomplete="off">
+    <label for="collectionQuery">Search Rules</label>
+    <textarea id="collectionQuery" required spellcheck="false" placeholder="status:want health:active"></textarea>
+    <div class="rule-picker">
+      <select id="ruleJoin" aria-label="Combine rules"><option value=" ">And</option><option value=" | ">Or</option></select>
+      <select id="ruleAdd" aria-label="Add a rule"></select>
+    </div>
+    <p class="sub">Combine rules with spaces. Use | between alternatives, like health:stale | is:archived.</p>
+    <div class="sub" id="collectionCount" role="status"></div>
+    <div class="actions">
+      <button type="button" class="btn ghost danger" id="deleteCollection">Delete</button>
+      <button class="btn" id="collectionSave">Save Collection</button>
+    </div>
+  </form>
+</div>
 <div class="triage" id="help" role="dialog" aria-modal="true" aria-label="Search operators and keyboard shortcuts"></div>
 <div class="triage" id="themeDialog" role="dialog" aria-modal="true" aria-label="Theme"></div>
 <div class="triage" id="tagDialog" role="dialog" aria-modal="true" aria-label="Rename Tag"></div>
@@ -1634,7 +1718,8 @@ async function load(url, opts, commit){
     invalidateBulkUndo();
     dismissCatReview();
     showDiff(prevRepos, prevSource);
-    resetFilters();
+    if(source !== prevSource) resetFilters();
+    else if(activeCat && !customCats.includes(activeCat) && !repos.some(r => catOf(r) === activeCat)) activeCat = "";
     lastLoad = Date.now();
     const saved = cacheCatalog();
     if(data.truncated)
@@ -1729,7 +1814,7 @@ function renderSidebar(){
 }
 function syncSidebarActive(){
   document.querySelectorAll("#cats .cat").forEach(b => {
-    const on = b.dataset.cat === activeCat;
+    const on = !activeCollection && b.dataset.cat === activeCat;
     b.classList.toggle("on", on);
     b.setAttribute("aria-pressed", on);
   });
@@ -1908,10 +1993,18 @@ $("cats").addEventListener("click", e => {
   }
   const b = e.target.closest(".cat");
   if(!b) return;
+  if(!b.dataset.cat) return goToCategory("");
   activeCat = b.dataset.cat; activeCollection = null;
   resetRenderCap(); render();
 });
 $("results").addEventListener("click", e => {
+  const quick = e.target.closest(".quick");
+  if(quick){
+    const tool = e.target.closest("[data-tool]");
+    const r = repos.find(r => r.full_name === quick.closest(".card").dataset.repo);
+    if(tool && r) runQuickAction(r,tool.dataset.tool);
+    return;
+  }
   const topic = e.target.closest(".topic");
   if(topic){
     if(selecting){ const c = topic.closest(".card"); if(c) togglePick(c.dataset.repo, e.shiftKey); }
@@ -1945,8 +2038,18 @@ $("results").addEventListener("click", e => {
 $("results").addEventListener("change", e => {
   const sel = e.target.closest ? e.target.closest("select[data-override]") : null;
   if(sel) onOverrideChange(sel);
+  if(e.target.matches("[data-quick-status]")){
+    const r = repos.find(r => r.full_name === e.target.closest(".card").dataset.repo);
+    if(!r) return;
+    const key = writablePers(r);
+    const entry = {...persOf(r),status:e.target.value};
+    if(entry.status || entry.note || entry.tags?.length) personal[key] = entry;
+    else delete personal[key];
+    store("starbox.personal",JSON.stringify(personal));
+    refreshCards([r],"status");
+  }
 });
-function render(){
+function render(restoreCap = 0){
   document.body.classList.toggle("has-catalog", repos.length > 0);
   // First-run chrome that can't do anything yet is disabled, not live.
   const noCatalog = !repos.length;
@@ -1957,7 +2060,7 @@ function render(){
   $("search").disabled = noCatalog;
   $("search").placeholder = noCatalog
     ? "Load projects to search" : "Search";
-  $("viewTitle").textContent = activeCat || "All Projects";
+  $("viewTitle").textContent = activeCat || collections.find(c => c.query === activeCollection)?.name || "All Projects";
   const focusKey = document.activeElement && document.activeElement.dataset
     ? document.activeElement.dataset.focusKey : null;
   const restoreFocus = () => {
@@ -1967,6 +2070,8 @@ function render(){
     if(el) el.focus({preventScroll: true});
   };
   renderSidebar();
+  renderPins();
+  rememberWorkspace();
   renderLangFilter();
   const langSel = $("langFilter");
 
@@ -2069,6 +2174,7 @@ function render(){
     wireLoadError(); restoreFocus();
     return;
   }
+  if(restoreCap > DEFAULT_RENDER_CAP) window._renderCap = Math.min(restoreCap,Math.max(DEFAULT_RENDER_CAP,shown.length));
   const cap = window._renderCap || DEFAULT_RENDER_CAP;
   shownRepos = shown;
   $("results").innerHTML = errorBanner +
@@ -2102,6 +2208,9 @@ async function openDrawer(fullName){
   if(!r) return;
   if(flushDrawerSave && drawerRepo && drawerRepo !== r) flushDrawerSave();
   drawerRepo = r;
+  recent = [keyOf(r),...recent.filter(id => id !== keyOf(r))].slice(0,8);
+  savePreference("starbox.recent",recent);
+  rememberWorkspace();
   drawerReturnFocus = document.activeElement;
   drawerReturnKey = drawerReturnFocus && drawerReturnFocus.dataset
     ? drawerReturnFocus.dataset.focusKey : null;
@@ -2211,7 +2320,7 @@ async function openDrawer(fullName){
     const data = await res.json();
     if(!res.ok || data.error) throw new Error(data.error || ("HTTP " + res.status));
     if(drawerRepo !== r) return;
-    const cmds = ["git clone " + data.clone_url].concat(data.install_commands || []);
+    const cmds = ["git clone " + (data.clone_url || "https://github.com/"+r.full_name+".git")].concat(data.install_commands || []);
     const releaseUrl = data.release ? safeUrl(data.release.url) : "";
     $("drawerDetail").innerHTML =
       (data.release && data.release.tag
@@ -2229,17 +2338,8 @@ async function openDrawer(fullName){
             .join("\n")) + "</div>"
         : "");
     document.querySelectorAll("[data-copy]").forEach(b => b.onclick = async () => {
-      try{ await navigator.clipboard.writeText(b.dataset.copy); b.textContent = "Copied"; }
-      catch(e){
-        const ta = document.createElement("textarea");
-        ta.value = b.dataset.copy; document.body.appendChild(ta);
-        ta.select();
-        let ok = false;
-        try{ ok = document.execCommand("copy"); }catch(_){}
-        if(ok) b.textContent = "Copied";
-        else toast("Copy failed — the command is shown in full on hover.");
-        ta.remove();
-      }
+      if(await copyText(b.dataset.copy)) b.textContent = "Copied";
+      else toast("Copy failed — the command is shown in full on hover.");
       setTimeout(() => b.textContent = "Copy", 1600);
     });
   }catch(e){
@@ -2252,12 +2352,14 @@ function closeDrawer(){
   if(flushDrawerSave) flushDrawerSave();
   flushDrawerSave = null;
   drawerRepo = null;
+  rememberWorkspace();
   const d = $("drawer");
   d.classList.remove("on");
   d.setAttribute("aria-hidden", "true");
   d.setAttribute("inert", "");
   $("overlay").classList.remove("on");
-  if(r && repos.includes(r)) refreshCards([r], "status note tag");
+  const current = r && repos.find(item => keyOf(item) === keyOf(r));
+  if(current) refreshCards([current], "status note tag");
   syncModalChrome();
   const target = (drawerReturnKey &&
       document.querySelector('[data-focus-key="' + CSS.escape(drawerReturnKey) + '"]')) ||
@@ -2324,7 +2426,7 @@ function card(r){
       (r.starred_at ? "<span>starred " + ago(r.starred_at) + "</span>" : "") +
       '<span class="health ' + health + '"><i></i>' + HEALTH_LABEL[health] + "</span>" +
       (isSelfHosted(r) ? '<span class="selfhosted" title="Self-hosted / homelab">self-hosted</span>' : "") +
-    "</div>" +
+    quickActions(r) + "</div>" +
     personalBlock(r) +
     '<div class="foot"><select data-override="' + esc(keyOf(r)) + '" data-name="' + esc(r.full_name) + '" data-auto="' + esc(r.category) +
       '" data-focus-key="override:' + esc(r.full_name) +
@@ -2497,6 +2599,7 @@ $("fileMenu").addEventListener("focusout", e => {
 document.addEventListener("keydown", e => {
   if(e.key !== "Escape") return;
   if(fileMenuOpen){ setFileMenu(false); $("fileMenuBtn").focus(); }
+  else if(activeModal && ["palette","collectionDialog"].includes(activeModal.el.id)) closeModal(activeModal.el);
   else if($("restoreDialog").classList.contains("on")) closeRestoreDialog();
   else if($("updateDialog").classList.contains("on")) closeUpdateDialog();
   else if($("tagDialog").classList.contains("on")) closeTagDialog();
@@ -2986,7 +3089,10 @@ $("renameTagBtn").onclick = openTagDialog;
 
 $("viewGrid").onclick = () => setView("grid");
 $("viewList").onclick = () => setView("list");
-if(viewMode === "list"){ $("viewGrid").classList.remove("on"); $("viewList").classList.add("on"); }
+if(viewMode === "list"){
+  $("viewGrid").classList.remove("on"); $("viewList").classList.add("on");
+  $("viewGrid").setAttribute("aria-pressed","false"); $("viewList").setAttribute("aria-pressed","true");
+}
 $("newCatBtn").onclick = () => {
   $("newCatRow").hidden = false; $("newCatName").focus();
 };
@@ -3748,6 +3854,261 @@ function closeInbox(opts){ closeModal($("inbox"), opts); }
 $("changesBtn").onclick = () => openInbox();
 renderChangesBadge();
 
+// Local navigation preferences are independent of catalog edits and GitHub credentials.
+function savedIds(key){
+  const ids = readJSON(key, []);
+  return Array.isArray(ids) ? [...new Set(ids.filter(id => typeof id === "string"))] : [];
+}
+let pinned = savedIds("starbox.pins"), recent = savedIds("starbox.recent").slice(0,8);
+function savePreference(key, value){
+  try{ localStorage.setItem(key, JSON.stringify(value)); }
+  catch(_){ return false; }
+  return true;
+}
+let workspaceReady = false, workspaceTimer;
+function saveWorkspace(){
+  clearTimeout(workspaceTimer);
+  if(!workspaceReady || !repos.length) return;
+  savePreference("starbox.workspace", {
+    source, category:activeCat, collection:activeCollection, query:$("search").value,
+    lang:$("langFilter").value, health:$("healthFilter").value, status:$("statusFilter").value,
+    sort:$("sort").value, cap:window._renderCap || DEFAULT_RENDER_CAP,
+    top:$("scroll").scrollTop, page:window.scrollY, drawer:drawerRepo ? keyOf(drawerRepo) : null
+  });
+}
+function rememberWorkspace(){
+  if(!workspaceReady) return;
+  clearTimeout(workspaceTimer);
+  workspaceTimer = setTimeout(saveWorkspace, 150);
+}
+function restoreWorkspace(){
+  const w = plainObj(readJSON("starbox.workspace", {}));
+  workspaceReady = true;
+  if(!repos.length || w.source !== source || activeModal || drawerRepo) return;
+  activeCat = sidebarCats.includes(w.category) ? w.category : "";
+  $("search").value = typeof w.query === "string" ? w.query : "";
+  activeCollection = collections.some(c => c.query === w.collection && c.query === w.query) ? w.collection : null;
+  for(const [id,v] of [["langFilter",w.lang],["healthFilter",w.health],["statusFilter",w.status],["sort",w.sort]]){
+    if([...$(id).options].some(o => o.value === v)) $(id).value = v;
+  }
+  render(Number.isInteger(w.cap) ? w.cap : DEFAULT_RENDER_CAP);
+  $("scroll").scrollTop = Number(w.top) || 0;
+  window.scrollTo(0, Number(w.page) || 0);
+  const r = repos.find(r => keyOf(r) === w.drawer);
+  if(r) openDrawer(r.full_name);
+}
+$("scroll").addEventListener("scroll", rememberWorkspace, {passive:true});
+window.addEventListener("scroll", rememberWorkspace, {passive:true});
+window.addEventListener("pagehide", saveWorkspace);
+function goToCategory(category){
+  resetFilters();
+  activeCat = category;
+  $("sort").value = "stars";
+  render();
+  $("scroll").scrollTop = 0;
+  if(matchMedia("(max-width:860px)").matches) $("viewTitle").scrollIntoView({block:"start"});
+}
+const toolPaths = {
+  pin:'<path d="M9 3h6l-1 7 4 4v2H6v-2l4-4zM12 16v5"/>',
+  link:'<path d="M10 14l4-4m-5 1 4-4a4 4 0 0 1 6 6l-3 3m-1-3-4 4a4 4 0 0 1-6-6l3-3"/>',
+  clone:'<path d="m4 6 6 6-6 6m9 0h7"/>',
+  status:'<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
+  github:'<path d="M14 4h6v6M20 4 10 14m0-9H5v14h14v-5"/>',
+  edit:'<path d="m4 16 12-12 4 4-12 12H4zM14 6l4 4"/>',
+  grip:'<path stroke-width="3" d="M9 6h0m6 0h0M9 12h0m6 0h0M9 18h0m6 0h0"/>'
+};
+function toolIcon(name){
+  return '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + toolPaths[name] + '</svg>';
+}
+function toolButton(action, label, attrs=""){
+  return '<button type="button" class="tool" data-tool="'+action+'" title="'+esc(label)+'" aria-label="'+esc(label)+'" '+attrs+'>'+toolIcon(action)+'</button>';
+}
+function pinButton(r){
+  const on = pinned.includes(keyOf(r));
+  return toolButton("pin", (on ? "Unpin " : "Pin ") + r.full_name, 'aria-pressed="'+on+'" data-focus-key="pin:'+esc(keyOf(r))+'"');
+}
+function renderPins(){
+  if(!pinned.length){
+    $("pinSection").hidden = true;
+    $("pins").replaceChildren();
+    return;
+  }
+  const byId = new Map(repos.map(r => [keyOf(r),r]));
+  const rows = pinned.map(id => byId.get(id)).filter(Boolean);
+  $("pinSection").hidden = !rows.length;
+  const sig = JSON.stringify(rows.map(r => [keyOf(r),r.full_name]));
+  if($("pins").dataset.signature === sig && $("pins").childElementCount === rows.length) return;
+  $("pins").dataset.signature = sig;
+  $("pins").innerHTML = rows.map(r =>
+    '<div class="side-row" data-pin="'+esc(keyOf(r))+'">' +
+    toolButton("grip","Reorder "+r.name+" (drag or use arrow keys)",'') +
+    '<button class="cat" title="'+esc(r.full_name)+'"><span class="catname">'+esc(r.full_name)+'</span></button>'+
+    toolButton("pin","Unpin "+r.full_name,'aria-pressed="true"')+'</div>').join("");
+}
+function setPins(ids){
+  if(!savePreference("starbox.pins",ids)) return toast("Could not save pinned projects. Check browser storage.");
+  pinned = ids;
+  renderPins();
+}
+function togglePin(r){
+  const id = keyOf(r);
+  setPins(pinned.includes(id) ? pinned.filter(k => k !== id) : [...pinned,id]);
+  updateCardDom(r);
+}
+$("pins").onclick = e => {
+  const row = e.target.closest("[data-pin]");
+  if(!row || e.target.closest('[data-tool="grip"]')) return;
+  const r = repos.find(r => keyOf(r) === row.dataset.pin);
+  if(!r) return;
+  if(e.target.closest('[data-tool="pin"]')) togglePin(r);
+  else openDrawer(r.full_name);
+};
+function movePin(from,to){
+  if(from === to || !pinned.includes(from) || !pinned.includes(to)) return;
+  const next = pinned.filter(id => id !== from);
+  next.splice(pinned.indexOf(to),0,from);
+  setPins(next);
+  $("pins").querySelector('[data-pin="'+CSS.escape(from)+'"] [data-tool="grip"]')?.focus();
+}
+$("pins").onkeydown = e => {
+  if(!e.target.matches('[data-tool="grip"]') || !["ArrowUp","ArrowDown"].includes(e.key)) return;
+  e.preventDefault();
+  const row = e.target.closest("[data-pin]");
+  const target = e.key === "ArrowUp" ? row.previousElementSibling : row.nextElementSibling;
+  if(target) movePin(row.dataset.pin,target.dataset.pin);
+};
+$("pins").onpointerdown = e => {
+  const grip = e.target.closest('[data-tool="grip"]');
+  if(!grip || e.button !== 0) return;
+  const from = grip.closest("[data-pin]");
+  let target;
+  grip.setPointerCapture(e.pointerId);
+  grip.onpointermove = ev => {
+    const box = $("pins").getBoundingClientRect();
+    if(ev.clientY < box.top + 16) $("pins").scrollTop -= 12;
+    if(ev.clientY > box.bottom - 16) $("pins").scrollTop += 12;
+    target?.classList.remove("drop");
+    target = document.elementFromPoint(ev.clientX,ev.clientY)?.closest("[data-pin]");
+    if(target && target !== from) target.classList.add("drop");
+  };
+  grip.onlostpointercapture = () => {
+    target?.classList.remove("drop");
+    grip.onpointermove = grip.onpointerup = null;
+  };
+  grip.onpointerup = () => { if(target) movePin(from.dataset.pin,target.dataset.pin); };
+};
+function quickActions(r){
+  const status = persOf(r).status || "";
+  return '<div class="quick" role="group" aria-label="Project actions">'+pinButton(r)+
+    toolButton("link","Copy GitHub URL")+toolButton("clone","Copy Clone Command")+
+    '<label class="tool" title="Change Status">'+toolIcon("status")+
+    '<select aria-label="Change status for '+esc(r.full_name)+'" data-quick-status data-focus-key="status:'+esc(keyOf(r))+'">'+
+    Object.entries({"":"No Status",...STATUSES}).map(([v,label]) =>
+      '<option value="'+v+'"'+(status === v ? " selected" : "")+'>'+label+'</option>').join("")+
+    '</select></label><a class="tool" title="Open on GitHub" aria-label="Open on GitHub" href="https://github.com/'+esc(r.full_name)+'" target="_blank" rel="noopener">'+toolIcon("github")+'</a></div>';
+}
+async function runQuickAction(r,action){
+  if(action === "pin") return togglePin(r);
+  const url = "https://github.com/"+r.full_name;
+  const text = action === "clone" ? "git clone "+url+".git" : url;
+  if(await copyText(text)) toast(action === "clone" ? "Clone command copied." : "GitHub URL copied.",true);
+  else toast("Could not copy. Check clipboard permissions.");
+}
+async function copyText(text){
+  try{ await navigator.clipboard.writeText(text); return true; }
+  catch(_){
+    const field = document.createElement("textarea"), previous = document.activeElement;
+    field.value = text;
+    field.style.cssText = "position:fixed;top:0;opacity:0";
+    document.body.appendChild(field);
+    field.select();
+    try{ return document.execCommand("copy"); }
+    catch(_){ return false; }
+    finally{ field.remove(); previous?.focus({preventScroll:true}); }
+  }
+}
+
+// Quick Open uses the full catalog, independently of the current filters.
+let paletteItems = [], paletteIndex = 0;
+function openPalette(){
+  if(drawerRepo || activeModal) return;
+  $("paletteInput").value = "";
+  renderPalette();
+  openModal($("palette"),"Quick Open",{focus:"#paletteInput"});
+}
+function renderPalette(){
+  const q = $("paletteInput").value.toLowerCase().trim();
+  const matches = label => label.toLowerCase().includes(q);
+  const actions = [
+    ["All Projects",()=>goToCategory("")],
+    ["Refresh Stars",()=>menuAction("refresh"),!$("username").value.trim()],
+    ["Export JSON",()=>menuAction("export-json"),!repos.length],
+    ["Export Markdown",()=>menuAction("export-md"),!repos.length],
+    ["Triage",openTriage,!repos.length],["Fix Categories",openCatReview,!repos.length],
+    ["New Smart Collection",()=>editCollection()],
+    ["Grid View",()=>setView("grid")],["List View",()=>setView("list")],
+    ["Changes",()=>$("changesBtn").click()],["Theme",()=>$("themeBtn").click()],
+    ["Keyboard Shortcuts",openHelp]
+  ];
+  const items = [];
+  function add(label,kind,run){ if(matches(label)) items.push({label,kind,run}); }
+  function project(r,kind){ add(r.full_name,kind,()=>openDrawer(r.full_name)); }
+  if(!q){
+    for(const id of recent){
+      const r = repos.find(r => keyOf(r) === id);
+      if(r) project(r,"Recent");
+    }
+  }
+  for(const [label,run,disabled] of actions) if(!disabled) add(label,"Action",run);
+  collections.forEach(c => add(c.name,"Collection",()=>openCollection(c)));
+  sidebarCats.forEach(c => add(c,"Category",()=>goToCategory(c)));
+  if(q){
+    const results = repos.filter(r => matches(r.full_name));
+    results.sort((a,b) => Number(b.name.toLowerCase().startsWith(q))-Number(a.name.toLowerCase().startsWith(q)));
+    for(const r of results.slice(0,60)) project(r,"Project");
+  }
+  if(q) items.sort((a,b) => Number(b.label.toLowerCase() === q) - Number(a.label.toLowerCase() === q));
+  paletteItems = items;
+  $("paletteResults").innerHTML = items.map(({label,kind},i) =>
+    '<div class="palette-item" role="option" id="option-'+i+'" data-index="'+i+'"><span>'+esc(label)+'</span><span>'+kind+'</span></div>').join("");
+  $("paletteHint").textContent = items.length ? "↑ ↓ Navigate · Enter Open · Esc Close" : "No matches. Try a different name.";
+  selectPaletteItem(0);
+  $("paletteResults").scrollTop = 0;
+}
+function selectPaletteItem(index){
+  $("paletteResults").querySelector('[aria-selected=true]')?.setAttribute("aria-selected","false");
+  if(!paletteItems.length){ $("paletteInput").removeAttribute("aria-activedescendant"); return; }
+  paletteIndex = (index + paletteItems.length) % paletteItems.length;
+  const item = $("option-"+paletteIndex);
+  item.setAttribute("aria-selected","true");
+  $("paletteInput").setAttribute("aria-activedescendant",item.id);
+  item.scrollIntoView({block:"nearest"});
+}
+function runPaletteItem(index){
+  const item = paletteItems[index];
+  if(!item) return;
+  closeModal($("palette"));
+  item.run();
+}
+$("paletteInput").oninput = renderPalette;
+$("paletteInput").onkeydown = e => {
+  if(e.isComposing) return;
+  if(e.key === "Enter"){ e.preventDefault(); runPaletteItem(paletteIndex); }
+  if(e.key === "ArrowUp" || e.key === "ArrowDown"){
+    e.preventDefault();
+    selectPaletteItem(paletteIndex + (e.key === "ArrowDown" ? 1 : -1));
+  }
+};
+$("paletteResults").onclick = e => {
+  const option = e.target.closest("[data-index]");
+  if(option) runPaletteItem(Number(option.dataset.index));
+};
+$("paletteClose").onclick = () => closeModal($("palette"));
+$("quickOpen").onclick = openPalette;
+for(const id of ["palette","collectionDialog"]){
+  $(id).onclick = e => { if(e.target === $(id)) closeModal($(id)); };
+}
+
 // ---------- Saved collections ----------
 function renderCollections(){
   const box = $("collections");
@@ -3758,12 +4119,11 @@ function renderCollections(){
   if(sig !== colsSig){
     colsSig = sig;
     box.innerHTML = collections.map((c, i) =>
-      '<div class="catwrap"><button class="cat" data-collection="' + i +
+      '<div class="side-row"><button class="cat" data-collection="' + i +
       '" data-focus-key="collection:' + i + '" aria-pressed="false" title="' + esc(c.query) + '">' +
       '<span class="catname">' + esc(c.name) + '</span><span class="n">' +
       counts[i] + "</span></button>" +
-      '<button class="catdel" data-delcollection="' + i +
-      '" aria-label="Delete collection">' + ICON_X + '</button></div>').join("");
+      toolButton("edit","Edit "+c.name,'data-edit="'+i+'"')+'</div>').join("");
   }
   box.querySelectorAll("[data-collection]").forEach(b => {
     const c = collections[Number(b.dataset.collection)];
@@ -3774,23 +4134,10 @@ function renderCollections(){
   });
 }
 $("collections").addEventListener("click", e => {
-  const del = e.target.closest("[data-delcollection]");
-  if(del){
-    const c = collections[Number(del.dataset.delcollection)];
-    if(c && !confirm('Delete collection "' + c.name + '"?')) return;
-    const gone = collections.splice(Number(del.dataset.delcollection), 1)[0];
-    if(gone && activeCollection === gone.query) activeCollection = null;
-    store("starbox.collections", JSON.stringify(collections));
-    renderCollections();
-    return;
-  }
+  const edit = e.target.closest("[data-edit]");
+  if(edit) return editCollection(collections[Number(edit.dataset.edit)]);
   const b = e.target.closest("[data-collection]");
-  if(!b) return;
-  const query = collections[Number(b.dataset.collection)].query;
-  resetFilters();
-  $("search").value = query;
-  activeCollection = query;
-  resetRenderCap(); render();
+  if(b) openCollection(collections[Number(b.dataset.collection)]);
 });
 function queryTokens(query){
   const out = []; let cur = "", inQuotes = false;
@@ -3804,6 +4151,7 @@ function queryTokens(query){
 }
 function compileQuery(query){
   return queryTokens(query.trim().toLowerCase()).map(raw => {
+    if(raw === "|") return {kind:"or"};
     const neg = raw.startsWith("-") && raw.length > 1;
     const t = neg ? raw.slice(1) : raw;
     const term = {neg};
@@ -3822,7 +4170,8 @@ function compileQuery(query){
     }
     term.kind = "op";
     term.op = m[1];
-    term.v = m[2];
+    term.quoted = m[2].startsWith('"') && m[2].endsWith('"');
+    term.v = term.quoted ? m[2].slice(1,-1) : m[2];
     if(term.op === "stars"){
       const sm = term.v.match(/^([<>]=?)?(\d+)$/);
       if(sm){ term.compare = sm[1] || "="; term.num = Number(sm[2]); }
@@ -3904,10 +4253,18 @@ function matchWhy(r){
 function matchesQuery(r, query){ return matchesTerms(r, compileQuery(query)); }
 function matchesTerms(r, terms, pers){
   pers = pers || persOf(r);
-  return terms.every(term => {
-    const hit = matchTerm(r, pers, term);
-    return term.neg ? !hit : hit;
-  });
+  // AND within each group, OR across groups. Empty alternatives never match.
+  let hit = true, started = false;
+  for(const term of terms){
+    if(term.kind === "or"){
+      if(started && hit) return true;
+      started = false; hit = true;
+    }else{
+      started = true;
+      if(hit) hit = !!matchTerm(r,pers,term) !== term.neg;
+    }
+  }
+  return !terms.length || (started && hit);
 }
 function matchTerm(r, pers, term){
   if(term.kind === "phrase" || term.kind === "text")
@@ -3916,6 +4273,7 @@ function matchTerm(r, pers, term){
   switch(term.op){
     case "lang": return r.language.toLowerCase() === term.v;
     case "cat": {
+      if(term.quoted) return catOf(r).toLowerCase() === term.v;
       if(!term.catQuery.length) return false;
       const words = catOf(r).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
       return words.some((_, i) =>
@@ -3964,24 +4322,118 @@ function countMatches(query){
   }
   return n;
 }
-$("saveCollection").onclick = () => {
-  const parts = [$("search").value.trim()];
-  if(activeCat) parts.push("cat:" + activeCat.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
-  if($("langFilter").value) parts.push("lang:" + $("langFilter").value.toLowerCase());
-  if($("healthFilter").value) parts.push("health:" + $("healthFilter").value);
-  const status = $("statusFilter").value;
-  if(status) parts.push(status === "none" ? "no:status" : "status:" + status);
-  const query = parts.filter(Boolean).join(" ");
-  if(!query) return toast("Type a search or pick a filter first, then save it as a collection.");
-  if(collections.some(c => c.query === query))
-    return toast("That collection is already saved.");
-  const name = query.length > 28 ? query.slice(0, 28) + "…" : query;
-  collections.push({name, query});
-  activeCollection = query;
-  store("starbox.collections", JSON.stringify(collections));
-  renderCollections();
-  toast("Collection saved.", true);
+function ruleValue(field,value){
+  const quoted = field === "cat" || /\s/.test(value);
+  return field+":"+(quoted ? '"'+value+'"' : value);
+}
+function populateRules(){
+  const groups = [
+    ["Status", [...Object.entries(STATUSES).map(([v,label])=>["status:"+v,label]),["no:status","No Status"]]],
+    ["Health", Object.entries(HEALTH_LABEL).map(([v,label])=>["health:"+v,label])],
+    ["Activity", [["starred:<7d","Starred This Week"],["updated:<30d","Updated in 30 Days"],["stars:>=1000","1,000+ Stars"]]],
+    ["Category", sidebarCats.map(c=>[ruleValue("cat",c),c])],
+    ["Language", [...$("langFilter").options].slice(1).map(o=>[ruleValue("lang",o.value),o.value])],
+    ["Tag", allTags().map(t=>[ruleValue("tag",t.name),t.name])]
+  ];
+  $("ruleAdd").innerHTML = '<option value="">Add a Rule…</option>' +
+    groups.filter(([,options])=>options.length).map(([label,options])=>
+      '<optgroup label="'+label+'">'+options.map(([v,name])=>
+        '<option value="'+esc(v)+'">'+esc(name)+'</option>').join("")+'</optgroup>').join("");
+}
+$("ruleAdd").onchange = () => {
+  const q = $("collectionQuery"), rule = $("ruleAdd").value;
+  if(!rule) return;
+  q.value = (q.value.trim() ? q.value.trim()+$("ruleJoin").value : "") + rule;
+  $("ruleAdd").value = "";
+  previewCollection();
 };
+function currentRules(){
+  const extra = [];
+  if(activeCat) extra.push(ruleValue("cat",activeCat));
+  const lang = $("langFilter").value;
+  if(lang) extra.push(ruleValue("lang",lang));
+  if($("healthFilter").value) extra.push("health:" + $("healthFilter").value);
+  const status = $("statusFilter").value;
+  if(status) extra.push(status === "none" ? "no:status" : "status:" + status);
+  const groups = [[]];
+  for(const token of queryTokens($("search").value.trim())){
+    if(token === "|") groups.push([]);
+    else groups[groups.length-1].push(token);
+  }
+  return groups.map(group => group.concat(extra).join(" ")).join(" | ");
+}
+const collectionPresets = [
+  ["Weekend Projects","status:want health:active"],
+  ["My Rust Stack","lang:rust status:using"],
+  ["Needs Attention","health:stale | is:archived"],
+  ["Recently Discovered","starred:<7d"]
+];
+let editingCollection = null;
+function openCollection(c){
+  resetFilters();
+  $("search").value = activeCollection = c.query;
+  render();
+  if(matchMedia("(max-width:860px)").matches) $("viewTitle").scrollIntoView({block:"start"});
+}
+function editCollection(c=null){
+  editingCollection = c;
+  populateRules();
+  $("ruleJoin").selectedIndex = 0;
+  const query = c ? c.query : currentRules();
+  const name = c ? c.name : (query.length > 36 ? query.slice(0,36)+"…" : query);
+  const choices = [[c ? "Saved Rules" : "Current Filters",query],...collectionPresets];
+  $("collectionTitle").textContent = c ? "Edit Collection" : "New Smart Collection";
+  $("collectionPreset").innerHTML = choices.map(([label],i)=>'<option value="'+i+'">'+label+'</option>').join("");
+  $("deleteCollection").hidden = !c;
+  function applyChoice(){
+    const i = Number($("collectionPreset").value);
+    $("collectionName").value = i ? choices[i][0] : name;
+    $("collectionQuery").value = choices[i][1];
+    previewCollection();
+  }
+  $("collectionPreset").onchange = applyChoice;
+  applyChoice();
+  openModal($("collectionDialog"),$("collectionTitle").textContent,{focus:"#collectionName"});
+  $("collectionName").select();
+}
+function previewCollection(){
+  const query = $("collectionQuery").value.trim().replace(/\r?\n/g," ");
+  $("ruleJoin").disabled = !query;
+  const tokens = queryTokens(query);
+  const invalid = tokens.some((t,i) => t === "|" && (!i || i === tokens.length-1 || tokens[i-1] === "|"));
+  const duplicate = collections.some(c => c !== editingCollection && c.query === query);
+  const error = query.split('"').length % 2 === 0 ? "Close the quoted value." :
+    invalid ? "Add a rule on each side of |." : duplicate ? "These rules are already saved." : "";
+  const terms = compileQuery(query);
+  const n = query && !error ? repos.filter(r => matchesTerms(r,terms)).length : 0;
+  $("collectionCount").textContent = error || (query ? n+" matching project"+(n === 1 ? "" : "s") : "Enter a search or choose a preset.");
+  $("collectionSave").disabled = !!error || !query || !$("collectionName").value.trim();
+}
+$("collectionQuery").oninput = $("collectionName").oninput = previewCollection;
+$("collectionCancel").onclick = () => closeModal($("collectionDialog"));
+$("collectionForm").onsubmit = e => {
+  e.preventDefault();
+  if($("collectionSave").disabled) return;
+  const c = {name:$("collectionName").value.trim(),query:$("collectionQuery").value.trim().replace(/\r?\n/g," ")};
+  const index = collections.indexOf(editingCollection);
+  if(editingCollection && index < 0) return toast("The collection changed. Reopen it to edit.");
+  if(index < 0) collections.push(c); else collections[index] = c;
+  store("starbox.collections",JSON.stringify(collections));
+  closeModal($("collectionDialog"));
+  openCollection(c);
+  toast("Collection saved.",true);
+};
+$("deleteCollection").onclick = () => {
+  const i = collections.indexOf(editingCollection);
+  if(i < 0 || !confirm('Delete collection "' + editingCollection.name + '"?')) return;
+  collections.splice(i,1);
+  if(activeCollection === editingCollection.query) resetFilters();
+  store("starbox.collections",JSON.stringify(collections));
+  closeModal($("collectionDialog"));
+  render();
+};
+$("saveCollection").onclick = () => editCollection();
+
 renderCollections();
 
 // ---------- Compare ----------
@@ -4291,7 +4743,7 @@ function openHelp(){
     '<div style="display:flex;align-items:center;gap:8px">' +
     "<h2>Search Operators</h2><span style=\"flex:1\"></span>" +
     '<button class="btn ghost small" id="helpClose">Close</button></div>' +
-    '<p class="desc-full">Combine terms freely — every term must match. ' +
+    '<p class="desc-full">Spaces require every term. Use | between alternatives. ' +
     "Click an example to add it to your search.</p>" +
     "<h3>Operators</h3>" +
     ops.map(([term, desc]) =>
@@ -4302,7 +4754,7 @@ function openHelp(){
     '<div class="keys" style="margin-top:0;line-height:24px">' +
     "<b>/</b> search · <b>?</b> this sheet · <b>t</b> triage · <b>c</b> fix categories · " +
     "<b>esc</b> close / exit select mode<br>" +
-    "<b>⌘/Ctrl+F</b> search · <b>⌘/Ctrl+T</b> triage · " +
+    "<b>⌘/Ctrl+K</b> quick open · <b>⌘/Ctrl+F</b> search · <b>⌘/Ctrl+T</b> triage · " +
     "<b>⌘/Ctrl+R</b> refresh stars<br>" +
     "<b>⌘/Ctrl+1</b> grid · <b>⌘/Ctrl+2</b> list · " +
     "<b>⌘/Ctrl+E</b> export JSON · <b>⇧⌘/Ctrl+E</b> Markdown<br>" +
@@ -4902,9 +5354,11 @@ saveThemeState();
 
 // Native menu bar (desktop) + keyboard shortcuts (everywhere).
 function menuAction(action){
+  if(action === "palette" && drawerRepo && !activeModal) closeDrawer();
   if(action !== "search" && (drawerRepo || activeModal)) return;
   if(fileMenuOpen) setFileMenu(false);
   switch(action){
+    case "palette": openPalette(); break;
     case "search": $("search").focus(); $("search").select(); break;
     case "triage": openTriage(); break;
     case "fix-categories": openCatReview(); break;
@@ -4924,7 +5378,7 @@ window.addEventListener("starbox-menu", e => menuAction(e.detail));
 document.addEventListener("keydown", e => {
   if(!(e.metaKey || e.ctrlKey) || e.altKey) return;
   const k = e.key.toLowerCase();
-  const map = {f: "search", t: "triage", r: "refresh", e: e.shiftKey ? "export-md" : "export-json",
+  const map = {k: "palette", f: "search", t: "triage", r: "refresh", e: e.shiftKey ? "export-md" : "export-json",
     "1": "grid", "2": "list", s: e.shiftKey ? "select" : null,
     i: e.shiftKey ? "import-json" : null};
   const action = map[k];
@@ -5056,6 +5510,7 @@ window.addEventListener("storage", e => {
 window.addEventListener("pageshow", e => { if(e.persisted) adoptServerState(); });
 render();
 adoptServerState().then(() => {
+  restoreWorkspace();
   checkReleases();
   checkForUpdates();
   // Auto-refresh: catalog older than 24h with a known username refreshes

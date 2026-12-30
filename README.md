@@ -82,8 +82,18 @@ First run:
   card shows a "near X" badge, and `is:uncertain` finds close calls with no
   manual decision yet. **Fix Categories** (`c`) opens a queue of them: keep
   the automatic category, take the close call, or choose another category.
-- **Collections:** save the current search in the sidebar. Each collection
-  shows a live count.
+- **Pinned projects** stay in the sidebar even when filters hide their cards.
+  Use the pin on a card, then drag the sidebar grip to reorder projects.
+  You can also focus a grip and press the up or down arrow.
+- **Smart collections** start with your current filters or a preset. Choose
+  **+ Smart Collection**, name it, then add rules with **And** or **Or**.
+  Preview the live count before saving. The pencil edits or deletes a collection.
+  Existing saved searches work in the same editor.
+- **Resume your workspace** when you reopen the same catalog. StarBox remembers
+  the search, filters, sort, view, scroll position, and any open project.
+  Choose **All Projects** to clear filters and return to the top. Pins, recent
+  projects, and workspace preferences stay in local browser or desktop storage
+  for that server address. Smart collections are part of the catalog.
 - **Health and refresh diff:** projects are **Active** (pushed within 180
   days), **Quiet** (up to 2 years), **Stale** (older), or **Archived**. After
   a refresh, StarBox shows what is new, gone, newly archived, or went stale.
@@ -115,13 +125,24 @@ First run:
 
 ### Search and inspect
 
+- **Quick Open** (⌘K on Mac or Ctrl+K elsewhere) lists recent projects and
+  actions. Type a project, category, collection, or action name. Use the arrow
+  keys and Enter to open a result, or Escape to dismiss. You can also choose
+  **Actions → Quick Open**.
+- **Quick actions** appear on hover or keyboard focus and stay visible on
+  touchscreens. Pin a project, copy its GitHub URL or clone command, change
+  status, or open GitHub directly from a card.
+
 - **Search:** plain words and quoted phrases match name, description,
   topics, category, language, notes, and tags. Operators: `lang:rust`,
   `cat:ai`, `topic:llm`, `owner:torvalds`, `license:mit`, `status:want`,
   `tag:self-host`, `health:active`, `stars:>1000`, `updated:<90d`,
   `starred:<30d`, `is:self-hosted`, `is:uncertain`, `is:archived`,
   `is:fork`, `has:note`, and `no:tag`. Prefix any term with `-` to negate
-  it. Press `/` to focus search and `?` for the operator and shortcut sheet.
+  it. Spaces combine requirements within each group. Separate alternatives
+  with a spaced `|`, as in `health:stale | is:archived`. Use quotes for
+  multiword values such as `lang:"Jupyter Notebook"`.
+  Press `/` to focus search and `?` for the operator and shortcut sheet.
 - **Detail inspector:** open a project to see a README excerpt, its latest
   release, install commands with copy buttons, and your notes, tags, and
   status.
