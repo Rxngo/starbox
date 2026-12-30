@@ -3,6 +3,34 @@
 StarYard (now StarBox) was built Dec 19–20, 2026. The commit history starts
 at v2.3. Versions 1.0–2.2 are summarized below.
 
+## 2.22.0
+
+### Find projects faster
+
+- Press **⌘K** on Mac or **Ctrl+K** elsewhere to open recent projects, search
+  the full catalog, jump to a category or collection, and run actions.
+- **Pin projects** to keep them in the sidebar even when filters hide their
+  cards. Drag the grips or focus one and use the arrow keys to reorder pins.
+- Hover over a card to pin it, copy its GitHub URL or clone command, change
+  its status, or open GitHub. Touchscreens show these actions directly.
+
+### Pick up where you left off
+
+- StarBox remembers your search, filters, sort order, scroll position, and
+  open project. Choose **All Projects** to reset the filters and scroll back
+  to the top. Pins, recent projects, and workspace preferences stay local
+  to the browser or desktop app at the same server address.
+- **Smart Collections** add editable rules, presets, and a live match count
+  to saved searches. Combine alternatives with `|`, as in
+  `health:stale | is:archived`. Existing collections still work.
+
+### Interface and fixes
+
+- Grouped toolbar controls and more compact project rows make better use of
+  narrow windows. Triage now has a **Back** button.
+- The GitHub token field has an eye button and a **Save** button. StarBox
+  now reports browser storage failures instead of claiming the token was saved.
+
 ## 2.21.1
 
 ### Catalog and backups

@@ -12,8 +12,8 @@ StarBox runs as a desktop app or in your browser and keeps its catalog in
 ## 1. Prebuilt release
 
 Download the package for your OS from [Releases](../../../releases/latest).
-`<version>` is the release tag without the leading `v` (tag `v2.21.1` gives
-`2.21.1`). `SHA256SUMS.txt` lists the SHA-256 hash of every file.
+`<version>` is the release tag without the leading `v` (tag `v2.22.0` gives
+`2.22.0`). `SHA256SUMS.txt` lists the SHA-256 hash of every file.
 
 | Platform | File |
 | --- | --- |
